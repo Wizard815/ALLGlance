@@ -65,7 +65,7 @@ function writeTokens(file, tokens) {
  * @param {string} file
  * @param {{ kind: 'household'|'person', name: string, owner_id?: string, also?: string[] }} spec
  */
-export function issueToken(file, { kind, name, owner_id = null, also = [] }) {
+export function issueToken(file, { kind, name, owner_id = null, also = [], authentik = null }) {
   if (!KINDS.includes(kind)) throw new Error(`kind must be household or person, got "${kind}"`);
   if (!NAME_RE.test(String(name ?? ''))) throw new Error(`give the token a short name (letters, digits, . _ -), e.g. kitchen-tablet; got "${name ?? ''}"`);
   if (kind === 'person' && !String(owner_id ?? '').trim()) throw new Error('a person token needs the owner_id it belongs to (see GET /api/allglance/users)');
@@ -77,6 +77,7 @@ export function issueToken(file, { kind, name, owner_id = null, also = [] }) {
     kind,
     owner_id: kind === 'person' ? String(owner_id).trim() : null,
     ...(kind === 'person' && also.length ? { also: [...new Set(also.map((x) => String(x).trim()).filter(Boolean))] } : {}),
+    ...(kind === 'person' && String(authentik ?? '').trim() ? { authentik: String(authentik).trim().toLowerCase() } : {}),
     hash: sha256(token),
     created: new Date().toISOString().slice(0, 10),
   };
@@ -152,6 +153,17 @@ export class TokenStore {
     this.#load();
     return this.#byHash.size;
   }
+
+  /** The person record an Authentik username maps to (its `authentik`, else its name), or null. */
+  byAuthentik(username) {
+    const u = String(username ?? '').trim().toLowerCase();
+    if (!u) return null;
+    this.#load();
+    for (const t of this.#byHash.values()) {
+      if (t.kind === 'person' && String(t.authentik ?? t.name).toLowerCase() === u) return t;
+    }
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ requests */
@@ -168,9 +180,18 @@ function sameSecret(a, b) {
  * Express middleware for /api/allglance and /mcp: sets req.scope, or answers 401.
  * @param {{ adminToken: string, store?: TokenStore }} opts
  */
-export function authenticate({ adminToken, store }) {
+export function authenticate({ adminToken, store, authentikSecret = '' }) {
   return (req, res, next) => {
     const got = bearer(req);
+    // Signed in to Authentik in front of the gateway (the gated proxy): the person's own
+    // scope, exactly as their alg_ token would give. Never admin. See authentikScope().
+    if (!got) {
+      const scope = authentikScope(req, store, authentikSecret);
+      if (scope) {
+        req.scope = scope;
+        return next();
+      }
+    }
     if (adminToken && got && sameSecret(got, adminToken)) {
       req.scope = ADMIN;
       return next();
@@ -189,6 +210,20 @@ export function authenticate({ adminToken, store }) {
     }
     res.status(401).json({ error: 'Send Authorization: Bearer <token>: GATEWAY_TOKEN, or a household or person alg_ token.' });
   };
+}
+
+/**
+ * Behind the reverse proxy's Authentik gate the proxy sends X-authentik-username and a
+ * shared secret, X-Authentik-Gate. With the right secret (ALLGLANCE_AUTHENTIK_GATE_SECRET)
+ * the caller gets the scope of the person token made for that Authentik user
+ * (`tokens.mjs add-person ... --authentik <user>`, else the token's name). Otherwise null.
+ */
+export function authentikScope(req, store, secret) {
+  if (!secret || !store) return null;
+  const gate = String(req.headers?.['x-authentik-gate'] ?? '');
+  if (!gate || !sameSecret(gate, secret)) return null;
+  const record = store.byAuthentik(req.headers?.['x-authentik-username']);
+  return record ? scopeOf(record) : null;
 }
 
 /* ------------------------------------------------------------------ privacy */

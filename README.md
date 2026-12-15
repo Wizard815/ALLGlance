@@ -243,6 +243,22 @@ What goes wrong:
 - CalDAV (`/dav`) is Vikunja's own login and is not filtered: anyone with a Vikunja login sees
   what Vikunja shows them.
 
+### Sign in with Authentik
+
+Behind the reverse proxy's Authentik gate, a person signed in to Authentik gets
+their own person scope with no token, as if they had sent their `alg_` token.
+The proxy sends `X-authentik-username` and a shared secret, `X-Authentik-Gate`;
+the gateway ignores the headers unless the secret matches.
+
+```
+ALLGLANCE_AUTHENTIK_GATE_SECRET=<the secret the proxy sends>   # unset = off
+docker exec allglance node scripts/tokens.mjs add-person <owner_id> wizard --authentik blake
+```
+
+The person token decides what they see (its owner id and `--also` ids); without
+`--authentik` the token's name is matched. Never admin, never household. A bearer
+token, when sent, still wins.
+
 ## Install guide
 
 About fifteen minutes, plus the first image build. You end up with one `allglance`

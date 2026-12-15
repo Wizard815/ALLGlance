@@ -113,6 +113,42 @@ describe('authenticate', () => {
   });
 });
 
+describe('authenticate: Authentik through the gated proxy', () => {
+  const file = join(dir, 'authentik.json');
+  issueToken(file, { kind: 'person', name: 'wizard', owner_id: '1', authentik: 'Blake' });
+  issueToken(file, { kind: 'person', name: 'madi', owner_id: '2' });
+  issueToken(file, { kind: 'household', name: 'kitchen' });
+  const store = new TokenStore(file);
+  const GATE = 'gate-secret-0123456789abcdef';
+  const check = (mw, headers) => {
+    let status = 200; let scope;
+    const req = { headers };
+    mw(req, { status: (c) => { status = c; return { json: () => {} }; } }, () => { scope = req.scope; });
+    return { status, scope };
+  };
+  const mw = authenticate({ adminToken: 'admin-secret', store, authentikSecret: GATE });
+
+  it('the right gate secret gives the matching person their own scope, never admin', () => {
+    const r = check(mw, { 'x-authentik-gate': GATE, 'x-authentik-username': 'blake', 'x-authentik-groups': 'admin' });
+    deepEqual([r.scope.kind, r.scope.owner_id], ['person', '1']);
+    deepEqual([check(mw, { 'x-authentik-gate': GATE, 'x-authentik-username': 'madi' }).scope.owner_id], ['2']);
+  });
+
+  it('no secret, a wrong secret, an unknown user or a household name opens nothing', () => {
+    equal(check(mw, { 'x-authentik-username': 'blake' }).status, 401);
+    equal(check(mw, { 'x-authentik-gate': 'nope', 'x-authentik-username': 'blake' }).status, 401);
+    equal(check(mw, { 'x-authentik-gate': GATE, 'x-authentik-username': 'stranger' }).status, 401);
+    equal(check(mw, { 'x-authentik-gate': GATE, 'x-authentik-username': 'kitchen' }).status, 401);
+    const off = authenticate({ adminToken: 'admin-secret', store });
+    equal(check(off, { 'x-authentik-gate': '', 'x-authentik-username': 'blake' }).status, 401);
+  });
+
+  it('a bearer token still wins over the headers', () => {
+    const r = check(mw, { authorization: 'Bearer admin-secret', 'x-authentik-gate': GATE, 'x-authentik-username': 'madi' });
+    equal(r.scope, ADMIN);
+  });
+});
+
 describe('what counts as private', () => {
   const policy = policyFrom({ privateLabel: 'Private', privateProjects: '12:3, 14:u-sam', omiOwner: '' });
   const V = (extra) => taskOf('vikunja', { id: 1, title: 't', ...extra }, null);

@@ -2,7 +2,7 @@
 // Household and person tokens for the gateway. Run it where the gateway's data lives:
 //
 //   docker exec allglance node scripts/tokens.mjs add-household <name>
-//   docker exec allglance node scripts/tokens.mjs add-person <owner_id> [name] [--also <id>]...
+//   docker exec allglance node scripts/tokens.mjs add-person <owner_id> [name] [--also <id>]... [--authentik <user>]
 //   docker exec allglance node scripts/tokens.mjs list
 //   docker exec allglance node scripts/tokens.mjs revoke <name>
 //
@@ -25,6 +25,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--also') out.also.push(argv[++i] ?? '');
+    else if (a === '--authentik') out.authentik = argv[++i];
     else if (a === '--file') out.file = argv[++i];
     else if (a === '-h' || a === '--help') out.help = true;
     else out._.push(a);
@@ -68,7 +69,7 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
     case 'add-person': {
       const [ownerId, name] = rest;
       if (!ownerId) throw new Error('give the owner_id: add-person <owner_id> [name]. Ids: GET /api/allglance/users');
-      const { token, record } = issueToken(file, { kind: 'person', name: name || ownerId, owner_id: ownerId, also: args.also });
+      const { token, record } = issueToken(file, { kind: 'person', name: name || ownerId, owner_id: ownerId, also: args.also, authentik: args.authentik });
       issued(`person: ${record.owner_id}${record.also?.length ? `, also ${record.also.join(', ')}` : ''}`, record.name, token);
       const note = await rosterNote([record.owner_id, ...(record.also ?? [])], env);
       if (note) log(note);

@@ -97,7 +97,7 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
   // Bearer tokens for everything except /health: GATEWAY_TOKEN is admin; household and person
   // alg_ tokens (scripts/tokens.mjs) see less. Without GATEWAY_TOKEN anyone who can reach the
   // port can read and create the family's tasks, private ones included.
-  app.use(['/api/allglance', '/mcp'], authenticate({ adminToken: config.server.token, store: tokens }));
+  app.use(['/api/allglance', '/mcp'], authenticate({ adminToken: config.server.token, store: tokens, authentikSecret: process.env.ALLGLANCE_AUTHENTIK_GATE_SECRET || '' }));
   if (!config.server.token) {
     console.warn('[gateway] GATEWAY_TOKEN is not set: /api/allglance and /mcp are open to anyone who can reach this port');
     if (tokens.size()) console.warn('[gateway] scoped tokens exist but GATEWAY_TOKEN is not set: a caller can leave the token out and see everything, private items included');
