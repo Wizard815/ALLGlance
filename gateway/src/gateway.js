@@ -17,11 +17,18 @@ import { LifeglanceAdapter } from './adapters/LifeglanceAdapter.js';
 import { OmiAdapter } from './adapters/OmiAdapter.js';
 import { MealieAdapter } from './adapters/MealieAdapter.js';
 import { ADMIN, policyFrom, canSee, omiAllowed, toolRefusal, whoami } from './access.js';
+import { buildIcs } from './ics.js';
 
 /** `{ unavailable, note }` fields for a tool result, or nothing when all sources answered. */
 const unavailableNote = (list) => (list.length
   ? { unavailable: [...new Set(list)], note: 'These sources could not be reached just now, so this answer leaves them out. Do not treat it as complete; try again shortly.' }
   : {});
+
+const clampDays = (v, def, min, max) => {
+  const n = Number.parseInt(v, 10);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : Math.max(min, Math.min(max, def));
+};
+const shiftDay = (d, days) => new Date(d.getTime() + days * 86400000).toISOString().slice(0, 10);
 
 class GatewayError extends Error {
   constructor(message, status = 500) {
@@ -115,6 +122,14 @@ export class Gateway {
     if (!adapter) return [];
     const res = await adapter.readBlocks(date, owner);
     return this.#visible(res.blocks ?? [], 'dayglance', scope);
+  }
+
+  /** dayGLANCE blocks for a date range (repeats expanded), scoped like readBlocks. */
+  async readRange(from, to, scope = ADMIN) {
+    const adapter = this.#adapters.get('dayglance');
+    if (!adapter || typeof adapter.readRange !== 'function') return { timezone: null, blocks: [] };
+    const { timezone, blocks } = await adapter.readRange(from, to);
+    return { timezone, blocks: this.#visible(blocks, 'dayglance', scope) };
   }
 
   /** Read milestones (lifeGLANCE), optionally scoped. */
@@ -239,6 +254,7 @@ export class Gateway {
       refreshRoster: () => this.refreshRoster(),
       readTasks: (owner) => this.readTasks(owner, s),
       readBlocks: (date, owner) => this.readBlocks(date, owner, s),
+      readRange: (from, to) => this.readRange(from, to, s),
       readChores: (owner) => this.readChores(owner, s),
       readMilestones: (owner) => this.readMilestones(owner, s),
       listTasks: (args) => this.listTasks(args, s),
@@ -388,6 +404,27 @@ export class Gateway {
       }
     });
     routes.push('/days/:date');
+
+    // The dayGLANCE calendar as an .ics feed (Home Assistant Remote Calendar, ICSx5, any
+    // calendar app). Same scope as the caller's token: Bearer, or Basic with the token as
+    // the password, since those apps can only send a username and password.
+    app.get(`${basePath}/calendar.ics`, async (req, res) => {
+      try {
+        const back = clampDays(req.query.past, 30, 0, 60);
+        const ahead = clampDays(req.query.days, 365, 1, 399 - back);
+        const today = new Date();
+        const from = shiftDay(today, -back);
+        const to = shiftDay(today, ahead);
+        const { timezone, blocks } = await as(req).readRange(from, to);
+        const body = buildIcs(blocks, { timezone: timezone ?? process.env.TZ ?? 'UTC', name: 'ALLGlance' });
+        if (typeof res.type === 'function') res.type('text/calendar; charset=utf-8');
+        if (typeof res.set === 'function') res.set('Cache-Control', 'private, max-age=300');
+        if (typeof res.send === 'function') res.send(body); else res.json({ ics: body });
+      } catch (err) {
+        res.status(err.status ?? 502).json({ error: err.message });
+      }
+    });
+    routes.push('/calendar.ics');
 
     app.post(`${basePath}/tasks`, async (req, res) => {
       try {

@@ -141,4 +141,25 @@ test('dayglance_create_task refuses a bad repeat', async () => {
   assert.equal(isError, true);
 });
 
+test('dayglance_get_days expands a series over a range, with the time zone', async () => {
+  const { data, isError } = await tool('dayglance_get_days', { from: '2026-12-16', to: '2027-01-14' });
+  assert.equal(isError, false);
+  assert.equal(data.timezone, 'America/Chicago');
+  const recycling = data.days.filter((d) => d.blocks.some((b) => b.title === 'Recycling')).map((d) => d.date);
+  assert.deepEqual(recycling, ['2026-12-17', '2026-12-31', '2027-01-14']);
+});
+
+test('dayglance_get_days refuses a bad or too long range', async () => {
+  assert.equal((await tool('dayglance_get_days', { from: '2026-12-16', to: '2028-12-16' })).isError, true);
+  assert.equal((await tool('dayglance_get_days', { from: '2026-12-16', to: '2026-12-01' })).isError, true);
+  assert.equal((await tool('dayglance_get_days', { from: 'today', to: '2026-12-01' })).isError, true);
+});
+
+test('a create answers created_at on the same clock as the next read', async () => {
+  const made = await tool('dayglance_create_task', { title: 'Stamp check', start: '2026-12-21 09:00' });
+  const day = await tool('dayglance_get_day', { date: '2026-12-21' });
+  const block = day.data.blocks.find((b) => b.title === 'Stamp check');
+  assert.deepEqual(made.data.block.created_at, block.created_at);
+});
+
 test.after(() => srv.close());
