@@ -170,6 +170,8 @@ export class TokenStore {
 
 // Bearer <token>, or Basic with the token as the password (any username): calendar apps
 // such as Home Assistant's Remote Calendar and ICSx5 can only send a username and password.
+export const credentialOf = (req) => bearer(req);
+
 const bearer = (req) => {
   const h = String(req.headers?.authorization ?? '').trim();
   const basic = /^Basic\s+(\S+)$/i.exec(h);

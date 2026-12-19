@@ -108,6 +108,15 @@ web UI are not exposed through the gateway. Turn it off with
 `ENABLE_CALDAV_PROXY=false`. Put TLS in front (a reverse proxy) for anything beyond
 your LAN: Basic auth is only as private as the connection.
 
+**Events over CalDAV: `/caldav/`.** `/dav` is to-dos only, so the gateway also serves its
+own CalDAV server for events at `http://<host>:8090/caldav/`: dayGLANCE's planner (repeats
+shown as their days; new events and edits go back into dayGLANCE) and calendars the gateway
+keeps itself, such as **Anderson Household** and **Anderson Family**, each with its own read
+and write list (`scripts/calendars.mjs`). Sign in with any username and a gateway token as the
+password. Home Assistant's CalDAV integration, DAVx5, Thunderbird and Apple Calendar all work
+with it, and `calendar.create_event` works in HA. Set-up, the kiosks, and what dayGLANCE can't
+take over CalDAV: [docs/caldav.md](docs/caldav.md). Off: `ENABLE_CALDAV_EVENTS=false`.
+
 **The dayGLANCE MCP** (inside the `allglance` container, on loopback) exposes dayGLANCE's full native tool set to the gateway:
 
 ```
@@ -416,8 +425,8 @@ address in `ALLGLANCE_URL` / `CALDAV_DEFAULT_URL` (not a public name, and not a 
 address). To allow another destination, see Omi's `omi-host/NETWORK.md` (`OMI_EGRESS_ALLOW`,
 `OMI_EGRESS_LAN`).
 
-Why events go to dayGLANCE and not over CalDAV: Vikunja holds task lists only, with no events
-calendar. Details and the full set-up are in [docs/integrations.md](docs/integrations.md) and
+Why Omi's events go to dayGLANCE: Vikunja holds task lists only, with no events calendar
+(the gateway's own events calendars are at `/caldav/`, [docs/caldav.md](docs/caldav.md)). Details and the full set-up are in [docs/integrations.md](docs/integrations.md) and
 Omi's `omi-host/examples/allglance/README.md`.
 
 ### 7. Reaching it from outside your network

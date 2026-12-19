@@ -1,0 +1,125 @@
+# Calendars over CalDAV (`/caldav`)
+
+The gateway has two CalDAV addresses:
+
+| Address | What | Login |
+|---|---|---|
+| `/dav/` | Vikunja's **to-dos** (VTODO), passed straight through. Tasks.org and DAVx5 use this. | Vikunja login, or a household token |
+| `/caldav/` | **Events** (VEVENT): dayGLANCE's planner plus calendars the gateway keeps itself (Household, Family …), and **to-do lists** (VTODO) the gateway keeps, each with its own access. Two-way. | any username, a **gateway token** as the password |
+
+`/caldav/` is the one Home Assistant, the wall kiosks, DAVx5 (for Fossify or any phone
+calendar) and Thunderbird use for events.
+
+## The calendars
+
+- **dayGLANCE** (`/caldav/calendars/dayglance/`): Wizard's planner, repeating series shown
+  as their days, 30 days back to a year ahead. The usual private rule holds: a `#private`
+  item only shows for its owner's person token (and admin). By default only the admin
+  token and person tokens see it; household tokens (kiosks, HA) do not
+  (`CALDAV_DAYGLANCE_READ`, `CALDAV_DAYGLANCE_WRITE`).
+  - New events go into dayGLANCE (`dayglance_create_task`). A person token's event is
+    theirs. A simple RRULE becomes a dayGLANCE repeat (daily, weekly on days, every two
+    weeks, monthly on a day or nth weekday, yearly; UNTIL, COUNT). Any other rule is
+    refused and nothing is saved.
+  - Edits rename, re-note, move and resize. **Read-only here:** a day of a repeating
+    series, imported or device calendar events, switching all-day and timed, moving an
+    all-day event. **Delete** is refused: dayGLANCE's connection has no delete, so delete
+    in dayGLANCE. A phone app shows these as errors when you try; nothing changes.
+  - A repeating event made over CalDAV shows afterwards as its single days.
+- **The gateway's own calendars** (`/caldav/calendars/<id>/`): kept as one `.ics` file per
+  event under `ALLGLANCE_CALDAV_DIR` (default `/data/caldav`, the data volume). Stored
+  exactly as the app sent them, so repeats, exceptions, alarms and time zones survive.
+  Fully two-way: add, change, delete. Each has its own read and write list.
+
+- **The gateway's own to-do lists** (`--kind todo`): the same, holding VTODO only. Home
+  Assistant's CalDAV integration makes a **todo entity** for each one (add, check off, edit,
+  due dates, delete, reorder), and Tasks.org/DAVx5 show it as a list. Use them for group
+  task and grocery lists that need their own read and write list; Vikunja's `/dav` can't
+  limit a list to some tokens.
+
+`GET /caldav/calendars/<id>/` returns the whole calendar as one `.ics`, for apps that only
+subscribe (ICSx5, HA Remote Calendar).
+
+## Making calendars and giving access
+
+Tokens first (`scripts/tokens.mjs`), one per device or person, so each can be cut off alone:
+
+```bash
+docker exec allglance node scripts/tokens.mjs add-household ha        # Home Assistant
+docker exec allglance node scripts/tokens.mjs add-household kiosk-1   # Anderson Household board
+docker exec allglance node scripts/tokens.mjs add-household kiosk-2   # Anderson Family board
+docker exec allglance node scripts/tokens.mjs add-person <madi's id> madi
+```
+
+Then the calendars (`scripts/calendars.mjs`). Access terms: a token name, `household`
+(every household token), `person` (every person token), `owner:<id>`, or `*`. Admin always
+reads and writes; write includes read.
+
+```bash
+docker exec allglance node scripts/calendars.mjs add household --name "Anderson Household" \
+  --color "#c0803a" --write wizard,madi,ha --read kiosk-1
+docker exec allglance node scripts/calendars.mjs add family --name "Anderson Family" \
+  --color "#4f8a5b" --write wizard,madi,ha --read kiosk-1,kiosk-2
+docker exec allglance node scripts/calendars.mjs add household-groceries --kind todo \
+  --name "Household groceries" --write wizard,madi,ha,kiosk-1
+docker exec allglance node scripts/calendars.mjs add family-groceries --kind todo \
+  --name "Family groceries" --write wizard,madi,ha,kiosk-1,kiosk-2
+docker exec allglance node scripts/calendars.mjs list
+```
+
+A list's kind is fixed once it holds items. Changes apply at once. `allow <id> read|write <term>` and `deny <id> <term>` change one
+entry. `remove <id>` takes the calendar away and moves its events aside (never deletes).
+
+### Moving an existing calendar in
+
+`import <id> <file.ics>` splits a calendar file into one event per UID (repeats keep their
+exceptions) and skips UIDs already there, so running it twice is safe. A Home Assistant
+**Local Calendar** lives in `/config/.storage/local_calendar.<name>.ics`, and a **Local To-do**
+list in `/config/.storage/local_todo.<name>.ics` (import that into a `--kind todo` list):
+
+```bash
+docker cp local_calendar.family.ics allglance:/tmp/
+docker exec allglance node scripts/calendars.mjs import household /tmp/local_calendar.family.ics
+```
+
+## Home Assistant
+
+Settings -> Devices & services -> Add integration -> **CalDAV**:
+
+- URL `https://<allglance-host>/caldav/` (or `http://<lan-ip>:8090/caldav/`)
+- Username anything (e.g. `ha`), password the `ha` token, Verify SSL on for a real certificate.
+
+Each calendar the token may read becomes a `calendar.<name>` entity (`calendar.anderson_household`,
+`calendar.anderson_family`; HA adds `_2` if the name is taken, for example by an old Local
+Calendar). `calendar.create_event` works on calendars the token may write. HA polls; a change
+from a phone shows in HA within about 15 minutes, or at once after *Reload*.
+
+The kiosk dashboards point their calendar cards at those entities. A kiosk itself needs no
+token: it shows what HA shows it. The `kiosk-1` and `kiosk-2` tokens are for a kiosk app
+(or FAITH's wall card) reading CalDAV directly.
+
+## Phones and desktop apps
+
+- **DAVx5** (then Fossify Calendar, Etar, Samsung Calendar): add an account with
+  *URL and user name*, base URL `https://<allglance-host>/caldav/`, any user name, a person
+  token as the password. Keep the existing `/dav/` account for Tasks.org to-dos.
+- **Thunderbird**: New calendar -> On the network -> `https://<allglance-host>/caldav/`.
+- **Apple Calendar**: Other CalDAV account, server `<allglance-host>/caldav/`.
+
+## What goes wrong
+
+- **401 at once:** the password must be a gateway token (`alg_…`, or the admin token), not
+  a Vikunja password. With no `GATEWAY_TOKEN` set, only scoped tokens work here.
+- **A calendar is missing:** the token is not on its read list (`calendars.mjs list`).
+- **"need-privileges" on save:** the token may read but not write, or it is one of the
+  dayGLANCE cases above.
+- **Behind Authentik / a forward-auth proxy:** CalDAV apps cannot do a browser sign-in. Let
+  `/caldav` through without forward auth, like `/dav`; the token is the gate.
+- **Not supported:** sync-collection (apps fall back to ETags, which DAVx5 and HA do),
+  scheduling (invites), free-busy, making calendars from an app, events and to-dos in one
+  list (a list is one kind or the other). Home Assistant's to-do entity reads the whole list
+  each time sync-collection is refused; that is fine for house-sized lists.
+
+Code: `gateway/src/caldav/` (server, store, iCalendar and XML helpers). Tests:
+`gateway/test/caldav.server.test.js`, and `gateway/test/caldav_ha_check.py`, which drives
+the server with the exact library versions Home Assistant's CalDAV integration pins.

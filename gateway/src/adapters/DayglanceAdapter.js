@@ -251,6 +251,10 @@ export class DayglanceAdapter extends BaseAdapter {
         ...(patch.duration_minutes ? { duration_minutes: patch.duration_minutes } : {}),
       });
     }
+    // A block already on the calendar moves and resizes (schedule_task is for inbox tasks):
+    // move = local "YYYY-MM-DD HH:MM", resize = minutes. Used by the CalDAV calendar.
+    if (patch.move) last = await this.#call('dayglance_move_block', { block_id: taskId, new_start: String(patch.move) });
+    if (patch.resize) last = await this.#call('dayglance_resize_block', { block_id: taskId, duration_minutes: Math.round(Number(patch.resize)) });
     if (patch.done !== undefined) {
       last = await this.#call('dayglance_set_task_completion', { task_id: taskId, completed: Boolean(patch.done) });
     }
