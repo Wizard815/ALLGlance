@@ -8,10 +8,11 @@ import express from 'express';
 import config, { enabledAdapters } from './config.js';
 import Gateway from './gateway.js';
 import { createCaldavProxy } from './caldavProxy.js';
+import { createCaldavServer } from './caldav/server.js';
 import { createMcpRouter } from './mcp/server.js';
 import { createAdminRouter } from './admin.js';
 import DayglanceMcpClient from './transport/DayglanceMcpClient.js';
-import { TokenStore, authenticate, scopeOf, ADMIN } from './access.js';
+import { TokenStore, authenticate, scopeOf, ADMIN, credentialOf } from './access.js';
 import { VikunjaTokenKeeper } from './vikunjaTokenKeeper.js';
 
 import { timingSafeEqual } from 'node:crypto';
@@ -48,6 +49,25 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
       },
     }));
     console.log(`[gateway] CalDAV served at /dav (proxied to ${config.vikunja.url}/dav; clients log in with their Vikunja credentials${config.caldav.tokenLogin ? ', or with the admin or a household token' : ''})`);
+  }
+  // Events over CalDAV at /caldav (dayGLANCE + the gateway's own calendars), also before body
+  // parsing. Any username, a gateway token as the password. With no GATEWAY_TOKEN set only
+  // scoped tokens get in: an open gateway does not mean open calendars.
+  if (config.events.enabled) {
+    app.use(createCaldavServer({
+      dir: config.events.dir,
+      gateway,
+      timeZone: () => process.env.TZ || 'UTC',
+      dayglanceAccess: { read: config.events.dayglanceRead, write: config.events.dayglanceWrite },
+      resolveScope: (req) => {
+        const secret = credentialOf(req);
+        if (!secret) return null;
+        if (config.server.token && sameSecret(secret, config.server.token)) return ADMIN;
+        const r = tokens.lookup(secret);
+        return r ? scopeOf(r) : null;
+      },
+    }));
+    console.log(`[gateway] CalDAV events served at /caldav (calendars in ${config.events.dir}; sign in with a gateway token as the password)`);
   }
   app.use(express.json({ limit: '5mb' }));
 

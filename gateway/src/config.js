@@ -109,6 +109,16 @@ export const config = {
     // signs in to Vikunja with VIKUNJA_USERNAME / VIKUNJA_PASSWORD (src/caldavProxy.js).
     tokenLogin: enabled(env('CALDAV_TOKEN_LOGIN', 'true')),
   },
+  // The gateway's own CalDAV server for events at /caldav (src/caldav/server.js): dayGLANCE's
+  // planner plus calendars kept here (Household, Family…; scripts/calendars.mjs).
+  events: {
+    enabled: enabled(env('ENABLE_CALDAV_EVENTS', 'true')),
+    dir: env('ALLGLANCE_CALDAV_DIR', '/data/caldav'),
+    // Who sees and changes the dayGLANCE calendar over CalDAV (access terms as in
+    // calendars.json: person, household, *, owner:<id>, a token name). Admin always does.
+    dayglanceRead: env('CALDAV_DAYGLANCE_READ', 'person').split(',').map((s) => s.trim()).filter(Boolean),
+    dayglanceWrite: env('CALDAV_DAYGLANCE_WRITE', 'person').split(',').map((s) => s.trim()).filter(Boolean),
+  },
   // Shared WebDAV sync directory (the dayglance-sync service's data dir, mounted
   // read-only). Every GLANCE app syncs a snapshot file here; with the shared
   // sync passphrase the gateway reads lastGLANCE and lifeGLANCE (and could read

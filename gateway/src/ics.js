@@ -38,32 +38,57 @@ const stamp = (now) => new Date(now).toISOString().replace(/[-:]/g, '').replace(
  * @param {object[]} blocks dayGLANCE blocks: id, title, date, start_time, duration_minutes, all_day, completed, notes
  * @param {object} opts { timezone (IANA), name, now }
  */
+const zoneOf = (timezone) => (/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(timezone ?? '') ? timezone : 'UTC');
+
+/** The VEVENT lines for one dayGLANCE block, or null when it has no real date. */
+export function blockEvent(b, { timezone = 'UTC', now = Date.now() } = {}) {
+  const tz = zoneOf(timezone);
+  const date = String(b.date ?? '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const uid = `${String(b.id ?? `${b.title}-${date}`)}@allglance`;
+  const lines = ['BEGIN:VEVENT', `UID:${esc(uid)}`, `DTSTAMP:${stamp(now)}`, `SUMMARY:${esc(b.title || '(untitled)')}`];
+  const time = typeof b.start_time === 'string' && /^\d{2}:\d{2}$/.test(b.start_time) ? b.start_time : null;
+  if (b.all_day || !time) {
+    lines.push(`DTSTART;VALUE=DATE:${compactDate(date)}`, `DTEND;VALUE=DATE:${compactDate(nextDay(date))}`);
+  } else {
+    const mins = Number.isFinite(b.duration_minutes) && b.duration_minutes > 0 ? b.duration_minutes : 30;
+    const end = addMinutes(date, time, mins);
+    lines.push(`DTSTART;TZID=${tz}:${compactDate(date)}T${clock(time)}`, `DTEND;TZID=${tz}:${compactDate(end.date)}T${clock(end.time)}`);
+  }
+  if (b.notes) lines.push(`DESCRIPTION:${esc(b.notes)}`);
+  if (b.series_id) lines.push(`CATEGORIES:${esc('Repeating')}`);
+  if (b.completed) lines.push('STATUS:CONFIRMED', 'X-ALLGLANCE-DONE:TRUE');
+  lines.push('END:VEVENT');
+  return { uid, lines };
+}
+
+/**
+ * One block as a stored CalDAV object (no METHOD, RFC 4791 4.1). DTSTAMP is fixed so the
+ * text, and so its ETag, only changes when the block does.
+ */
+export function blockObject(b, { timezone = 'UTC' } = {}) {
+  const ev = blockEvent(b, { timezone, now: 0 });
+  if (!ev) return null;
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ALLGlance//gateway//EN', 'CALSCALE:GREGORIAN', ...ev.lines, 'END:VCALENDAR']
+    .map(fold).join('\r\n') + '\r\n';
+}
+
+/**
+ * @param {object[]} blocks dayGLANCE blocks: id, title, date, start_time, duration_minutes, all_day, completed, notes
+ * @param {object} opts { timezone (IANA), name, now }
+ */
 export function buildIcs(blocks, { timezone = 'UTC', name = 'ALLGlance', now = Date.now() } = {}) {
-  const tz = /^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/.test(timezone ?? '') ? timezone : 'UTC';
+  const tz = zoneOf(timezone);
   const lines = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ALLGlance//gateway//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
     `X-WR-CALNAME:${esc(name)}`, `X-WR-TIMEZONE:${tz}`,
   ];
   const seen = new Set();
   for (const b of blocks) {
-    const date = String(b.date ?? '');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    const uid = `${String(b.id ?? `${b.title}-${date}`)}@allglance`;
-    if (seen.has(uid)) continue;
-    seen.add(uid);
-    lines.push('BEGIN:VEVENT', `UID:${esc(uid)}`, `DTSTAMP:${stamp(now)}`, `SUMMARY:${esc(b.title || '(untitled)')}`);
-    const time = typeof b.start_time === 'string' && /^\d{2}:\d{2}$/.test(b.start_time) ? b.start_time : null;
-    if (b.all_day || !time) {
-      lines.push(`DTSTART;VALUE=DATE:${compactDate(date)}`, `DTEND;VALUE=DATE:${compactDate(nextDay(date))}`);
-    } else {
-      const mins = Number.isFinite(b.duration_minutes) && b.duration_minutes > 0 ? b.duration_minutes : 30;
-      const end = addMinutes(date, time, mins);
-      lines.push(`DTSTART;TZID=${tz}:${compactDate(date)}T${clock(time)}`, `DTEND;TZID=${tz}:${compactDate(end.date)}T${clock(end.time)}`);
-    }
-    if (b.notes) lines.push(`DESCRIPTION:${esc(b.notes)}`);
-    if (b.series_id) lines.push(`CATEGORIES:${esc('Repeating')}`);
-    if (b.completed) lines.push('STATUS:CONFIRMED', 'X-ALLGLANCE-DONE:TRUE');
-    lines.push('END:VEVENT');
+    const ev = blockEvent(b, { timezone: tz, now });
+    if (!ev || seen.has(ev.uid)) continue;
+    seen.add(ev.uid);
+    lines.push(...ev.lines);
   }
   lines.push('END:VCALENDAR');
   return lines.map(fold).join('\r\n') + '\r\n';
