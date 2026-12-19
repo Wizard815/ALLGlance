@@ -197,7 +197,7 @@ export class DayglanceAdapter extends BaseAdapter {
    * the inbox (optionally with a due_date as its deadline). dayGLANCE priority is
    * 0-3, so higher values are capped.
    */
-  async writeTask({ title, start, due_date, duration_minutes, all_day, priority, notes, owner_id } = {}) {
+  async writeTask({ title, start, due_date, duration_minutes, all_day, priority, notes, owner_id, repeat } = {}) {
     const args = { title };
     if (notes) args.notes = notes;
     // A household member (id from allglance_list_users): dayGLANCE's create takes it as assignee_id
@@ -210,6 +210,8 @@ export class DayglanceAdapter extends BaseAdapter {
       args.start = start;
       if (duration_minutes) args.duration_minutes = duration_minutes;
       if (all_day) args.all_day = true;
+      // A repeating series (frequency, days_of_week, until, count…): dayGLANCE validates it.
+      if (repeat) args.repeat = repeat;
     } else if (due_date) {
       args.deadline = due_date;
     }

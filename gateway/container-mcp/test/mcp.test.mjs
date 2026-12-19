@@ -111,4 +111,34 @@ test('dayglance_schedule_task rejects a DST-gap time (typed validation error)', 
   assert.equal(isError, true);
 });
 
+test('dayglance_create_task makes one repeating series with an end date', async () => {
+  const { data, isError } = await tool('dayglance_create_task', {
+    title: 'Recycling', start: '2026-12-17 10:00',
+    repeat: { frequency: 'biweekly', days_of_week: ['thu'], until: '2027-12-17' },
+  });
+  assert.equal(isError, false, JSON.stringify(data));
+  const text = JSON.stringify(data);
+  assert.match(text, /2027-12-17/);
+  assert.match(text, /biweekly/);
+  // every other Thursday: on 12-31, not on 12-24
+  const on = await tool('dayglance_get_day', { date: '2026-12-31' });
+  assert.match(JSON.stringify(on.data), /Recycling/);
+  const off = await tool('dayglance_get_day', { date: '2026-12-24' });
+  assert.doesNotMatch(JSON.stringify(off.data), /Recycling/);
+});
+
+test('dayglance_create_task refuses repeat without a start', async () => {
+  const { isError } = await tool('dayglance_create_task', {
+    title: 'No start', repeat: { frequency: 'weekly', days_of_week: ['wed'] },
+  });
+  assert.equal(isError, true);
+});
+
+test('dayglance_create_task refuses a bad repeat', async () => {
+  const { isError } = await tool('dayglance_create_task', {
+    title: 'Bad', start: '2026-12-16 10:00', repeat: { frequency: 'weekly', interval: 2 },
+  });
+  assert.equal(isError, true);
+});
+
 test.after(() => srv.close());

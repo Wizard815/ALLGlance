@@ -52,6 +52,8 @@ describe('writes are checked before they reach an app', () => {
     await rejects(create({ title: 'C', source: 'dayglance', start: '2026-11-20 25:00' }), /start must be/);
     await rejects(create({ title: 'D', source: 'lastglance' }), /source must be one of vikunja, dayglance/);
     await rejects(create({ title: '  ' }), /title is empty/);
+    await rejects(create({ title: 'E', repeat: { frequency: 'weekly' } }), /repeat needs source "dayglance" and a start/);
+    await rejects(create({ title: 'F', source: 'dayglance', repeat: { frequency: 'weekly' } }), /repeat needs/);
     deepEqual(reached, []);
   });
   it('create_task still accepts good input, including an all-day start', async () => {

@@ -158,6 +158,14 @@ function buildServer(store, deps) {
       start: z.string().optional().describe('Local "YYYY-MM-DD HH:MM" (timed) or bare "YYYY-MM-DD" with all_day.'),
       duration_minutes: z.number().int().optional(),
       all_day: z.boolean().optional(),
+      repeat: z.object({
+        frequency: z.string(),
+        days_of_week: z.array(z.string()).optional(),
+        day_of_month: z.number().int().optional(),
+        nth_weekday: z.object({ week: z.number().int(), day: z.string() }).optional(),
+        until: z.string().optional(),
+        count: z.number().int().optional(),
+      }).passthrough().optional().describe('With start: a repeating series. frequency daily|weekly|biweekly|monthly|yearly; until YYYY-MM-DD (inclusive) and/or count.'),
     },
   }, async (args) => {
     const planned = planCreateTask(args, deps.timeZone());

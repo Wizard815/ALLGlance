@@ -166,6 +166,19 @@ export function buildTools(gw) {
           duration_minutes: { type: 'integer', description: 'dayGLANCE: length when scheduled. Default 30.' },
           all_day: { type: 'boolean', description: 'dayGLANCE: an all-day item (start is then just the date).' },
           notes: { type: 'string', description: 'Free-text notes: the Vikunja task description, or the dayGLANCE notes.' },
+          repeat: {
+            type: 'object',
+            description: 'dayGLANCE with start: make ONE repeating series instead of many tasks. ' +
+              'frequency daily|weekly|biweekly (every 2 weeks)|monthly|yearly; days_of_week ["thu"]; until YYYY-MM-DD (last day, inclusive) and/or count. No other intervals.',
+            properties: {
+              frequency: { type: 'string', enum: ['daily', 'weekly', 'biweekly', 'monthly', 'yearly'] },
+              days_of_week: { type: 'array', items: { type: 'string', enum: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] } },
+              day_of_month: { type: 'integer', minimum: 1, maximum: 31 },
+              until: { type: 'string', description: DATE },
+              count: { type: 'integer', minimum: 1, maximum: 1000 },
+            },
+            required: ['frequency'],
+          },
         },
         required: ['title'],
       },
@@ -173,6 +186,7 @@ export function buildTools(gw) {
       handler: async (args = {}) => {
         if (!String(args.title ?? '').trim()) bad('title is empty.');
         check(args, { days: ['due_date'], start: true, priority: true, oneOf: { source: ['vikunja', 'dayglance'] }, write: true });
+        if (args.repeat !== undefined && (args.source !== 'dayglance' || !args.start)) bad('repeat needs source "dayglance" and a start: only dayGLANCE keeps repeating series.', true);
         try {
           const { task, source } = await gw.createTask(args);
           return json({ created: compactTask(task), source });
