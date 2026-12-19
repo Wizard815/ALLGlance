@@ -2,7 +2,7 @@
 // one .ics file per event, exactly as the client sent it. Which tokens may read or write a
 // calendar is in calendars.json next to them (scripts/calendars.mjs edits it).
 //
-//   <dir>/calendars.json   { "calendars": [{ id, name, color, description, read: [], write: [] }] }
+//   <dir>/calendars.json   { "calendars": [{ id, name, kind: event|todo, color, description, read: [], write: [] }] }
 //   <dir>/<id>/<name>.ics  one event (or a repeating event with its exceptions)
 //
 // Access terms in read/write: "*" any valid token, "household" any household token,
@@ -90,10 +90,14 @@ export class CalendarStore {
     for (const f of ['name', 'description', 'color']) {
       if (spec[f] !== undefined && /[\r\n]/.test(String(spec[f]))) throw new Error(`${f} must be one line`);
     }
+    if (spec.kind !== undefined && !['event', 'todo'].includes(spec.kind)) throw new Error('kind is event (a calendar) or todo (a to-do list)');
     if (spec.color !== undefined && spec.color !== '' && !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(spec.color)) throw new Error('color is #rrggbb');
     const list = this.calendars();
     const i = list.findIndex((c) => c.id === id);
-    const before = i >= 0 ? list[i] : { id, name: id, color: '', description: '', read: [], write: [] };
+    const before = i >= 0 ? list[i] : { id, name: id, kind: 'event', color: '', description: '', read: [], write: [] };
+    if (i >= 0 && spec.kind !== undefined && spec.kind !== (before.kind ?? 'event') && this.list(id).length) {
+      throw new Error(`"${id}" already holds ${before.kind === 'todo' ? 'to-dos' : 'events'}; make a new list instead of changing its kind`);
+    }
     const next = { ...before, ...Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) };
     next.read = [...new Set((next.read ?? []).map(String).filter(Boolean))];
     next.write = [...new Set((next.write ?? []).map(String).filter(Boolean))];

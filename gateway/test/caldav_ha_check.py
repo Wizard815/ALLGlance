@@ -35,8 +35,9 @@ def calendars(token):
 
 # Home Assistant signs in with the "ha" household token: Household and Family, not dayGLANCE.
 client, cals = calendars(info["ha"])
-check(set(cals) == {"Anderson Household", "Anderson Family"}, f"ha sees Household and Family only: {sorted(cals)}")
-check(all("VEVENT" in comps for _, comps in cals.values()), "calendars say they keep VEVENT")
+check(set(cals) == {"Anderson Household", "Anderson Family", "Household groceries", "Family tasks"}, f"ha sees the Household and Family calendars and lists only: {sorted(cals)}")
+check(all("VEVENT" in comps for n, (_, comps) in cals.items() if n.startswith("Anderson")), "calendars say they keep VEVENT")
+check(all(comps == ["VTODO"] for n, (_, comps) in cals.items() if not n.startswith("Anderson")), "lists say they keep VTODO only (HA makes todo entities of them)")
 
 household = cals["Anderson Household"][0]
 start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
@@ -53,8 +54,8 @@ check(titles.count("Trash out") >= 3, f"repeating event expands to its weeks: {t
 # The kiosk tokens read their own board's calendar and cannot write.
 _, k1 = calendars(info["kiosk1"])
 _, k2 = calendars(info["kiosk2"])
-check(set(k1) == {"Anderson Household", "Anderson Family"}, f"kiosk 1 sees both boards: {sorted(k1)}")
-check(set(k2) == {"Anderson Family"}, f"kiosk 2 sees Family only: {sorted(k2)}")
+check(set(k1) == {"Anderson Household", "Anderson Family", "Household groceries", "Family tasks"}, f"kiosk 1 sees both boards: {sorted(k1)}")
+check(set(k2) == {"Anderson Family", "Family tasks"}, f"kiosk 2 sees Family only: {sorted(k2)}")
 try:
     k2["Anderson Family"][0].add_event(summary="nope", dtstart=start, dtend=start + timedelta(hours=1))
     check(False, "kiosk 2 cannot add events")
@@ -77,6 +78,36 @@ check("Haircut" in dt2, "an event added over CalDAV lands in dayGLANCE and reads
 _, m = calendars(info["madi"])
 md = [str(e.vobject_instance.vevent.summary.value) for e in m["dayGLANCE"][0].search(start=now - timedelta(days=1), end=now + timedelta(days=10), event=True, expand=True)]
 check("Dentist #private" not in md, f"madi does not see Wizard's private item: {md}")
+
+# To-do lists, the way HA's CalDAV todo entity uses them (todo.py): search(todo=True,
+# include_completed=True), add_todo, get_todo_by_uid + save(no_create=True), delete.
+groceries = k1["Household groceries"][0]
+groceries.add_todo(summary="Milk", status="NEEDS-ACTION", created=datetime.now(timezone.utc))
+groceries.add_todo(summary="Eggs", status="NEEDS-ACTION", created=datetime.now(timezone.utc), due=start.date())
+items = groceries.search(todo=True, include_completed=True)
+names = sorted(str(t.vobject_instance.vtodo.summary.value) for t in items)
+check(names == ["Eggs", "Milk"], f"kiosk 1 adds to Household groceries and reads them back: {names}")
+milk = [t for t in items if str(t.vobject_instance.vtodo.summary.value) == "Milk"][0]
+uid = str(milk.vobject_instance.vtodo.uid.value)
+found = groceries.get_todo_by_uid(uid)
+vtodo = found.icalendar_component
+vtodo["STATUS"] = "COMPLETED"
+vtodo.add("COMPLETED", datetime.now(timezone.utc))
+found.save(no_create=True, obj_type="todo")
+again = groceries.search(todo=True, include_completed=True)
+done = [str(t.icalendar_component.get("STATUS")) for t in again if str(t.icalendar_component.get("SUMMARY")) == "Milk"]
+check(done == ["COMPLETED"], f"checking off an item saves: {done}")
+open_only = [str(t.icalendar_component.get("SUMMARY")) for t in groceries.search(todo=True, include_completed=False)]
+check(open_only == ["Eggs"], f"open items leave the checked-off one out: {open_only}")
+groceries.get_todo_by_uid(uid).delete()
+check(len(groceries.search(todo=True, include_completed=True)) == 1, "deleting an item works")
+try:
+    k2["Family tasks"][0].add_todo(summary="Call grandma")
+    check(True, "kiosk 2 adds to Family tasks")
+except Exception as e:  # noqa: BLE001
+    check(False, f"kiosk 2 adds to Family tasks ({e})")
+check(len(k2["Family tasks"][0].search(todo=True, include_completed=True)) == 1, "kiosk 2 reads Family tasks")
+check(len(household.search(todo=True, include_completed=True)) == 0, "an event calendar answers a to-do search with nothing")
 
 print("\n%d failed" % len(fails))
 sys.exit(1 if fails else 0)

@@ -41,9 +41,9 @@ describe('CalDAV /caldav', () => {
 
   it('each token lists only its calendars, with read-only shown in its privileges', async () => {
     const names = async (token) => [...(await (await req('PROPFIND', '/caldav/calendars/', { token, body: PROPFIND_CALS, headers: { depth: '1' } })).text()).matchAll(/<d:displayname>([^<]*)</g)].map((m) => m[1]);
-    deepEqual(await names(ADMIN_TOKEN), ['Calendars', 'dayGLANCE', 'Anderson Household', 'Anderson Family']);
-    deepEqual(await names(h.tokens.ha), ['Calendars', 'Anderson Household', 'Anderson Family']);
-    deepEqual(await names(h.tokens.kiosk2), ['Calendars', 'Anderson Family']);
+    deepEqual(await names(ADMIN_TOKEN), ['Calendars', 'dayGLANCE', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks']);
+    deepEqual(await names(h.tokens.ha), ['Calendars', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks']);
+    deepEqual(await names(h.tokens.kiosk2), ['Calendars', 'Anderson Family', 'Family tasks']);
     const k2 = await (await req('PROPFIND', '/caldav/calendars/family/', { token: h.tokens.kiosk2, body: PROPFIND_CALS, headers: { depth: '0' } })).text();
     match(k2, /<d:read\/>/);
     doesNotMatch(k2, /<d:write\/>/);
@@ -78,6 +78,29 @@ describe('CalDAV /caldav', () => {
     equal((await req('PUT', '/caldav/calendars/family/m.ics', { body: event('m').replace('VERSION:2.0', 'VERSION:2.0\r\nMETHOD:REQUEST'), headers: { 'content-type': 'text/calendar' } })).status, 403);
     equal((await req('PUT', '/caldav/calendars/family/..%2Fx.ics', { body: event('x'), headers: { 'content-type': 'text/calendar' } })).status, 404);
     equal((await req('PUT', '/caldav/calendars/family/.hidden', { body: event('y'), headers: { 'content-type': 'text/calendar' } })).status, 400);
+  });
+
+  it('to-do lists: VTODO only, kiosks write their own lists, UID and open-item filters', async () => {
+    const todo = (uid, extra = '') => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:test\r\nBEGIN:VTODO\r\nUID:${uid}\r\nDTSTAMP:20261219T000000Z\r\nSUMMARY:Item ${uid}\r\n${extra}END:VTODO\r\nEND:VCALENDAR\r\n`;
+    const comps = await (await req('PROPFIND', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1, body: PROPFIND_CALS, headers: { depth: '0' } })).text();
+    match(comps, /<cal:comp name="VTODO"\/>/);
+    match(comps, /<d:write\/>/);
+    equal((await req('PUT', '/caldav/calendars/household-groceries/milk.ics', { token: h.tokens.kiosk1, body: todo('milk'), headers: { 'content-type': 'text/calendar' } })).status, 201);
+    equal((await req('PUT', '/caldav/calendars/household-groceries/done.ics', { token: h.tokens.kiosk1, body: todo('done', 'STATUS:COMPLETED\r\nCOMPLETED:20261219T100000Z\r\n'), headers: { 'content-type': 'text/calendar' } })).status, 201);
+    equal((await req('PUT', '/caldav/calendars/household-groceries/ev.ics', { token: h.tokens.kiosk1, body: event('ev'), headers: { 'content-type': 'text/calendar' } })).status, 403);
+    equal((await req('PUT', '/caldav/calendars/household-groceries/k2.ics', { token: h.tokens.kiosk2, body: todo('k2'), headers: { 'content-type': 'text/calendar' } })).status, 404);
+    equal((await req('PUT', '/caldav/calendars/family-tasks/k2.ics', { token: h.tokens.kiosk2, body: todo('k2'), headers: { 'content-type': 'text/calendar' } })).status, 201);
+    const q = (inner) => `<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VTODO">${inner}</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
+    const byUid = await (await req('REPORT', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1, body: q('<c:prop-filter name="UID"><c:text-match collation="i;octet">milk</c:text-match></c:prop-filter>'), headers: { depth: '1' } })).text();
+    match(byUid, /milk\.ics/);
+    doesNotMatch(byUid, /done\.ics/);
+    const open = await (await req('REPORT', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1, body: q('<c:prop-filter name="COMPLETED"><c:is-not-defined/></c:prop-filter><c:prop-filter name="STATUS"><c:text-match negate-condition="yes">COMPLETED</c:text-match></c:prop-filter>'), headers: { depth: '1' } })).text();
+    match(open, /milk\.ics/);
+    doesNotMatch(open, /done\.ics/);
+    const asEvents = await (await req('REPORT', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1, body: q('').replace('name="VTODO"', 'name="VEVENT"'), headers: { depth: '1' } })).text();
+    doesNotMatch(asEvents, /milk\.ics/);
+    match(await (await req('GET', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1 })).text(), /BEGIN:VTODO[\s\S]*SUMMARY:Item milk/);
+    equal((await req('DELETE', '/caldav/calendars/household-groceries/milk.ics', { token: h.tokens.kiosk1 })).status, 204);
   });
 
   it('calendar-query with a time-range, and multiget', async () => {
@@ -235,6 +258,15 @@ describe('scripts/calendars.mjs', async () => {
     await run(['list', '--dir', dir], { log });
     match(out.at(-1), /family .*read: kiosk-2 {2}write: wizard {2}\(2 events\)/);
     await assertRejects(() => run(['add', 'dayglance', '--dir', dir], { log }));
+    await assertRejects(() => run(['set', 'family', '--kind', 'todo', '--dir', dir], { log }));
+    // An HA Local To-do file (.storage/local_todo.<name>.ics) goes into a --kind todo list.
+    const todoFile = join(dir, 'todo.ics');
+    writeFileSync(todoFile, 'BEGIN:VCALENDAR\r\nPRODID:-//homeassistant.io//local_todo 2.0//EN\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nDTSTAMP:20261201T000000Z\r\nUID:t-1\r\nCREATED:20261201T000000Z\r\nSUMMARY:Bread\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nBEGIN:VTODO\r\nDTSTAMP:20261201T000000Z\r\nUID:t-2\r\nSUMMARY:Butter\r\nSTATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n');
+    equal(await run(['add', 'groceries', '--kind', 'todo', '--write', 'kiosk-2', '--dir', dir], { log }), 0);
+    equal(await run(['import', 'groceries', todoFile, '--dir', dir], { log }), 0);
+    match(out.at(-1), /Imported 2 to-do/);
+    equal(await run(['import', 'groceries', file, '--dir', dir], { log }), 0);
+    match(out.at(-1), /Imported 0 to-do\(s\) into groceries, skipped 2/);
   });
 });
 

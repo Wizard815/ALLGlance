@@ -38,6 +38,8 @@ export async function startHarness({ port = 0 } = {}) {
   const store = new CalendarStore(join(dir, 'caldav'));
   store.upsertCalendar({ id: 'household', name: 'Anderson Household', color: '#c0803a', read: ['kiosk-1'], write: ['wizard', 'madi', 'ha'] });
   store.upsertCalendar({ id: 'family', name: 'Anderson Family', color: '#4f8a5b', read: ['kiosk-2', 'kiosk-1'], write: ['wizard', 'madi', 'ha'] });
+  store.upsertCalendar({ id: 'household-groceries', kind: 'todo', name: 'Household groceries', write: ['wizard', 'ha', 'kiosk-1'] });
+  store.upsertCalendar({ id: 'family-tasks', kind: 'todo', name: 'Family tasks', write: ['wizard', 'ha', 'kiosk-1', 'kiosk-2'] });
 
   // A gateway whose dayGLANCE is a fake that keeps blocks in memory.
   const gw = new Gateway();

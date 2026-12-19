@@ -112,11 +112,24 @@ export function describe(text, defaultZone = 'UTC') {
   const events = [];
   const types = new Set();
   const uids = new Set();
+  const props = {};
   for (const c of comps) {
     if (c.type === 'VTIMEZONE') continue;
     types.add(c.type);
     const uid = prop(c, 'UID')?.value;
     if (uid) uids.add(uid);
+    for (const p of c.props) {
+      if (!props[p.name]) props[p.name] = [];
+      props[p.name].push(unescapeText(p.value));
+    }
+    if (c.type === 'VTODO') {
+      // RFC 4791 9.9 for to-dos, simplified: DTSTART..DUE, either alone, or no dates (always matches).
+      const s0 = instantOf(prop(c, 'DTSTART'), defaultZone)?.ms ?? null;
+      const due = instantOf(prop(c, 'DUE'), defaultZone)?.ms ?? null;
+      const a = s0 ?? due;
+      events.push(a === null ? { start: null, end: null, todo: true } : { start: a, end: Math.max(due ?? a, a), todo: true });
+      continue;
+    }
     if (c.type !== 'VEVENT') continue;
     const start = instantOf(prop(c, 'DTSTART'), defaultZone);
     if (!start) { events.push({ start: null, end: null }); continue; }
@@ -143,7 +156,7 @@ export function describe(text, defaultZone = 'UTC') {
       recurrenceId: Boolean(prop(c, 'RECURRENCE-ID')),
     });
   }
-  return { uid: uids.size === 1 ? [...uids][0] : null, uids: [...uids], types: [...types], events };
+  return { uid: uids.size === 1 ? [...uids][0] : null, uids: [...uids], types: [...types], events, props };
 }
 
 /** True when any event in the object overlaps [from, to) (either side may be null: open). */
@@ -173,11 +186,11 @@ export function refusal(text, allowed = ['VEVENT']) {
   if (!/^\s*BEGIN:VCALENDAR\r?\n/i.test(s) || !/END:VCALENDAR\s*$/i.test(s)) return { code: 'valid-calendar-data', message: 'The body is not one iCalendar object (BEGIN:VCALENDAR … END:VCALENDAR).' };
   const info = describe(s);
   const kinds = info.types.filter((t) => !['VTIMEZONE'].includes(t));
-  if (!kinds.length) return { code: 'valid-calendar-object-resource', message: 'The object has no event in it.' };
+  if (!kinds.length) return { code: 'valid-calendar-object-resource', message: `The object has no ${allowed.includes('VTODO') ? 'to-do' : 'event'} in it.` };
   const bad = kinds.find((t) => !allowed.includes(t));
   if (bad) return { code: 'supported-calendar-component', message: `This calendar keeps ${allowed.join(', ')} only, not ${bad}.` };
   if (!info.uid) return { code: 'valid-calendar-object-resource', message: 'Every event in one object needs the same UID.' };
-  if (info.events.some((e) => e.start === null)) return { code: 'valid-calendar-data', message: 'An event needs a DTSTART.' };
+  if (info.events.some((e) => e.start === null && !e.todo)) return { code: 'valid-calendar-data', message: 'An event needs a DTSTART.' };
   if (/^METHOD:/im.test(s)) return { code: 'valid-calendar-object-resource', message: 'A stored calendar object may not carry METHOD (RFC 4791 4.1).' };
   return null;
 }
@@ -256,4 +269,28 @@ export function repeatFromRrule(rule) {
   }
   if (kv.COUNT) out.count = Number(kv.COUNT);
   return { repeat: out };
+}
+
+/**
+ * Does an object pass a calendar-query's prop-filters (RFC 4791 9.7.2)? Each filter is
+ * { name, notDefined, text, matchType, negate, caseSensitive }; all must hold unless anyOf.
+ */
+export function propsMatch(info, filters, anyOf = false) {
+  if (!filters.length) return true;
+  const one = (f) => {
+    const values = info.props?.[f.name] ?? [];
+    if (f.notDefined) return values.length === 0;
+    if (f.text === undefined) return values.length > 0;
+    const norm = (v) => (f.caseSensitive ? v : v.toLowerCase());
+    const want = norm(f.text);
+    const hit = values.some((v) => {
+      const got = norm(v);
+      if (f.matchType === 'equals') return got === want;
+      if (f.matchType === 'starts-with') return got.startsWith(want);
+      if (f.matchType === 'ends-with') return got.endsWith(want);
+      return got.includes(want);
+    });
+    return f.negate ? !hit : hit;
+  };
+  return anyOf ? filters.some(one) : filters.every(one);
 }

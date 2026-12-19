@@ -18,13 +18,16 @@
 import { createHash } from 'node:crypto';
 import { NS, parseXml, kid, kids, find, tag, esc, multistatus, response, statusResponse, errorBody } from './xml.js';
 import { CalendarStore, HrefMap, access, termMatches, OBJECT_RE, MAX_OBJECT } from './store.js';
-import { describe, overlaps, parseUtc, refusal, plainEvent, repeatFromRrule, components, unfold } from './ical.js';
+import { describe, overlaps, parseUtc, refusal, plainEvent, repeatFromRrule, components, unfold, propsMatch } from './ical.js';
 import { blockObject } from '../ics.js';
 
 export const DAYGLANCE_ID = 'dayglance';
 const DAY_MS = 86400000;
 
 const ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, REPORT';
+
+/** The one component a calendar keeps: VEVENT for event calendars, VTODO for to-do lists. */
+export const compOf = (cal) => (cal?.kind === 'todo' ? 'VTODO' : 'VEVENT');
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -178,7 +181,7 @@ export function createCaldavServer({
       set(NS.DAV, 'displayname', esc(entry.cal.name || entry.cal.id));
       set(NS.DAV, 'owner', `<d:href>${esc(principalHref())}</d:href>`);
       set(NS.CAL, 'calendar-description', esc(entry.cal.description ?? ''));
-      set(NS.CAL, 'supported-calendar-component-set', '<cal:comp name="VEVENT"/>');
+      set(NS.CAL, 'supported-calendar-component-set', `<cal:comp name="${compOf(entry.cal)}"/>`);
       set(NS.CAL, 'supported-calendar-data', '<cal:calendar-data content-type="text/calendar" version="2.0"/>');
       set(NS.CAL, 'max-resource-size', String(MAX_OBJECT));
       if (entry.cal.color) set(NS.APPLE, 'calendar-color', esc(entry.cal.color));
@@ -190,7 +193,7 @@ export function createCaldavServer({
       const { obj, withData } = ctx;
       set(NS.DAV, 'resourcetype', '');
       set(NS.DAV, 'getetag', esc(obj.etag));
-      set(NS.DAV, 'getcontenttype', 'text/calendar; charset=utf-8; component=vevent');
+      set(NS.DAV, 'getcontenttype', `text/calendar; charset=utf-8; component=${obj.info?.types?.includes('VTODO') ? 'vtodo' : 'vevent'}`);
       set(NS.DAV, 'getcontentlength', String(obj.size));
       if (obj.mtime) set(NS.DAV, 'getlastmodified', obj.mtime.toUTCString());
       if (withData) set(NS.CAL, 'calendar-data', esc(obj.text));
@@ -250,19 +253,33 @@ export function createCaldavServer({
     return xml(res, 207, multistatus(out), { DAV: '1, 3, calendar-access' });
   }
 
-  /** The time-range in a calendar-query filter, if any: { from, to } (ms, either may be null). */
-  function timeRange(filter) {
+  /** A calendar-query filter as { ok, none, from, to, props, anyOf } for a calendar keeping `comp`. */
+  function queryFilter(filter, comp) {
     const vcal = kid(filter, NS.CAL, 'comp-filter');
-    if (!vcal) return { ok: true };
+    if (!vcal) return { ok: true, props: [] };
     const inner = kids(vcal, NS.CAL, 'comp-filter');
-    if (inner.some((c) => c.attrs.name && c.attrs.name.toUpperCase() !== 'VEVENT')) return { ok: true, none: true }; // VTODO asked: we keep none
+    if (inner.some((c) => c.attrs.name && c.attrs.name.toUpperCase() !== comp)) return { ok: true, none: true, props: [] }; // asks for a kind this calendar has none of
     const ev = inner[0];
-    const tr = ev && kid(ev, NS.CAL, 'time-range');
-    if (!tr) return { ok: true };
-    const from = tr.attrs.start ? parseUtc(tr.attrs.start) : null;
-    const to = tr.attrs.end ? parseUtc(tr.attrs.end) : null;
-    if ((tr.attrs.start && from === null) || (tr.attrs.end && to === null)) return { ok: false };
-    return { ok: true, from, to };
+    const out = { ok: true, props: [], anyOf: ev?.attrs?.test === 'anyof' };
+    if (!ev) return out;
+    const tr = kid(ev, NS.CAL, 'time-range');
+    if (tr) {
+      out.from = tr.attrs.start ? parseUtc(tr.attrs.start) : null;
+      out.to = tr.attrs.end ? parseUtc(tr.attrs.end) : null;
+      if ((tr.attrs.start && out.from === null) || (tr.attrs.end && out.to === null)) return { ok: false };
+    }
+    for (const pf of kids(ev, NS.CAL, 'prop-filter')) {
+      const tm = kid(pf, NS.CAL, 'text-match');
+      out.props.push({
+        name: String(pf.attrs.name ?? '').toUpperCase(),
+        notDefined: Boolean(kid(pf, NS.CAL, 'is-not-defined')),
+        text: tm ? tm.text : undefined,
+        matchType: tm?.attrs['match-type'] ?? 'contains',
+        negate: tm?.attrs['negate-condition'] === 'yes',
+        caseSensitive: tm?.attrs.collation === 'i;octet',
+      });
+    }
+    return out;
   }
 
   async function report(req, res, r, scope, body) {
@@ -290,12 +307,13 @@ export function createCaldavServer({
       }
     } else {
       const filter = kid(root, NS.CAL, 'filter');
-      const range = filter ? timeRange(filter) : { ok: true };
+      const range = filter ? queryFilter(filter, compOf(entry.cal)) : { ok: true, props: [] };
       if (!range.ok) return xml(res, 403, errorBody(NS.CAL, 'valid-filter', 'time-range start/end must be UTC like 20261219T000000Z.'));
       const list = r.kind === 'object' ? [await objectOf(entry, scope, r.name)].filter(Boolean) : await objectsOf(entry, scope);
       for (const obj of list) {
         if (range.none) break;
         if ((range.from != null || range.to != null) && !overlaps(obj.info, range.from, range.to)) continue;
+        if (!propsMatch(obj.info, range.props, range.anyOf)) continue;
         await add(obj);
       }
     }
@@ -309,12 +327,12 @@ export function createCaldavServer({
     for (const obj of await objectsOf(entry, scope)) {
       // Copy every component raw (unfolded lines are re-joined as they were sent).
       const raw = String(obj.text).replace(/\r?\n/g, '\r\n');
-      const blocks = raw.split(/\r\n(?=BEGIN:(?:VEVENT|VTIMEZONE)\r\n)|(?<=END:(?:VEVENT|VTIMEZONE))\r\n/);
+      const blocks = raw.split(/\r\n(?=BEGIN:(?:VEVENT|VTODO|VTIMEZONE)\r\n)|(?<=END:(?:VEVENT|VTODO|VTIMEZONE))\r\n/);
       for (const b of blocks) {
         if (/^BEGIN:VTIMEZONE/.test(b)) {
           const id = /\r\nTZID:([^\r\n]+)/.exec(b)?.[1];
           if (id && !zones.has(id)) { zones.add(id); lines.push(b); }
-        } else if (/^BEGIN:VEVENT/.test(b)) lines.push(b);
+        } else if (/^BEGIN:(VEVENT|VTODO)/.test(b)) lines.push(b);
       }
     }
     lines.push('END:VCALENDAR');
@@ -375,7 +393,7 @@ export function createCaldavServer({
     if (!OBJECT_RE.test(r.name)) return send(res, 400, 'Event file names are letters, digits and . _ - @ ~ + = (up to 200).');
     const ct = String(req.headers['content-type'] ?? 'text/calendar');
     if (!/^text\/calendar\b/i.test(ct)) return xml(res, 415, errorBody(NS.CAL, 'supported-calendar-data', 'Send text/calendar.'));
-    const bad = refusal(body);
+    const bad = refusal(body, [compOf(entry.cal)]);
     if (bad) return xml(res, 403, errorBody(NS.CAL, bad.code, bad.message));
     if (entry.builtin) return putDayglance(req, res, entry, scope, r.name, body);
     const existing = store.get(entry.cal.id, r.name);
