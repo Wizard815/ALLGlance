@@ -3,16 +3,18 @@
 
 import { isValidLocalDate } from './dates.mjs';
 import { validateStartTime, validateDurationMinutes } from './localTime.mjs';
+import { parseRepeat } from './repeatArgs.mjs';
 
 const reject = (message) => ({ ok: false, code: 'validation', message });
 
 export function planCreateTask(args, timeZone) {
   const { title, notes, project_id, assignee_id, priority, deadline, start, duration_minutes, all_day, repeat } = args;
 
-  if (repeat !== undefined) {
+  // A repeating series (dayGLANCE #2066) lives on the calendar, so it needs start.
+  if (repeat !== undefined && start === undefined) {
     return reject(
-      'Recurring tasks cannot be created over MCP in v1. Create the repeating series in dayGLANCE itself. ' +
-      'To create a one-off task, drop the repeat argument.',
+      'A repeating series lives on the calendar, so repeat needs start: the first date, with a time ' +
+      '("YYYY-MM-DD HH:MM") or as a bare date with all_day. Unscheduled inbox tasks do not repeat by design.',
     );
   }
   if (typeof title !== 'string' || !title.trim()) {
@@ -80,7 +82,7 @@ export function planCreateTask(args, timeZone) {
       );
     }
     plan.schedule = { date: start, startTime: '00:00', durationMinutes: 30, allDay: true };
-    return { ok: true, plan };
+    return withRepeat(plan, repeat);
   }
 
   if (typeof start !== 'string' || !/^\S+ \S+$/.test(start)) {
@@ -99,5 +101,14 @@ export function planCreateTask(args, timeZone) {
     durationMinutes: typeof duration_minutes === 'number' ? duration_minutes : 30,
     allDay: false,
   };
+  return withRepeat(plan, repeat);
+}
+
+/** Attach the series pattern to a scheduled plan, anchored on its first date (as mcpCreateArgs.ts). */
+function withRepeat(plan, repeat) {
+  if (repeat === undefined || !plan.schedule) return { ok: true, plan };
+  const parsed = parseRepeat(repeat, plan.schedule.date);
+  if (!parsed.ok) return parsed;
+  plan.recurrence = { ...parsed.recurrence, startDate: plan.schedule.date };
   return { ok: true, plan };
 }

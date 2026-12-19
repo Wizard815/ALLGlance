@@ -64,6 +64,18 @@ dayGLANCE on (`ENABLE_DAYGLANCE=true`, `DAYGLANCE_MCP_HOST/PORT/TOKEN`); without
 create answers 503 and Omi shows that text. For tests without the desktop app,
 `scripts/dev/fake_dayglance.py` stands in for dayGLANCE's MCP.
 
+**Repeating items.** The same create (REST `POST /api/allglance/tasks` or MCP
+`allglance_create_task`) takes `repeat` to make ONE dayGLANCE series instead of a task per
+week: `{"frequency": "weekly" | "biweekly" | "daily" | "monthly" | "yearly", "days_of_week":
+["thu"], "until": "YYYY-MM-DD"}` (`until` is the last day, inclusive; `count` caps the
+number of times; `day_of_month` or `nth_weekday` for monthly). It needs `source: "dayglance"`
+and a `start` (the first day and time); anything else answers 400 and writes nothing. The
+answer's task id is the series id, with `repeat` and the next few days. A series' repeat
+can't be changed through the gateway (400): delete it in dayGLANCE and create it again.
+Example: recycling every other Thursday at 10 for a year is `{"title": "Recycling",
+"source": "dayglance", "start": "2026-12-17 10:00", "repeat": {"frequency": "biweekly",
+"days_of_week": ["thu"], "until": "2027-12-17"}}`.
+
 **Omi's MCP tools surfaced here.** `OMI_TOOLS=core` (default) exposes
 `get_day_review` (omi-local only), `get_daily_summaries`, `get_conversations`, `search_conversations`, `get_memories`,
 `search_memories` and `get_action_items` (reads only: creating or completing tasks goes

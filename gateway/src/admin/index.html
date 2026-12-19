@@ -21,7 +21,7 @@ main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
 h2{font-size:16px;margin:26px 0 10px}h2:first-child{margin-top:0}
 .row{display:grid;grid-template-columns:170px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}.row:first-child{border-top:0}
 .row label{color:var(--mute);font-size:13px}.row .val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:var(--code);padding:5px 8px;border-radius:6px;word-break:break-all}
-@media(max-width:620px){.row{grid-template-columns:1fr auto}.row label{grid-column:1/-1}}
+@media(max-width:620px){.row{grid-template-columns:1fr auto}.row label{grid-column:1/-1}.field .top{flex-wrap:wrap}.field .top>input,.field .top>select{flex:1 1 100%}input[type=text],input[type=password],select{min-width:0;width:100%;box-sizing:border-box}}
 button.copy,button.act{background:var(--pill);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:5px 10px;font:inherit;font-size:13px;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.5;cursor:default}
 pre{background:var(--code);border-radius:8px;padding:10px 12px;overflow:auto;font-size:12.5px;margin:6px 0}

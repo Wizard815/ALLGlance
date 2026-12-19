@@ -19,6 +19,8 @@ export function compactTask(t) {
     priority_label: t.priority > 0 ? t.priority_label : null,
     owner: t.owner_id,
     project_id: t.project_id,
+    repeat: t.repeat ?? null,
+    next: t.next_occurrences?.length ? t.next_occurrences : null,
   });
 }
 

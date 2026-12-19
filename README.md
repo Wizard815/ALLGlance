@@ -581,9 +581,23 @@ Verified against a live Vikunja v2.7.1:
   appears there as a VTODO with its due date, so any CalDAV tasks client
   (Tasks.org, Apple Reminders, Thunderbird, Home Assistant's CalDAV
   integration) can read and edit it.
-- **Home Assistant:** either its CalDAV integration pointed at Vikunja, or REST
-  calls to the gateway (`/api/allglance/tasks`, `/days/:date`), or the MCP
-  endpoint `/mcp`.
+- **Home Assistant:**
+  - *Calendar (dayGLANCE, repeats included):* add the **Remote Calendar**
+    integration with `http://<host>:8090/api/allglance/calendar.ics`. It asks for a
+    username and password: any username, and an alg_ token (or `GATEWAY_TOKEN`) as the
+    password. The feed covers 30 days back and 365 ahead (`?days=` and `?past=`, at most
+    400 days in all), so a series that runs for years shows its next year and rolls
+    forward. HA refreshes it once a day; call `homeassistant.update_entity` from an
+    automation to refresh sooner. A person token also sees that person's `#private`
+    items; a household token does not. The same link works in ICSx5 (Fossify Calendar).
+  - *To-dos (Vikunja):* the CalDAV integration at `http://<host>:8090/dav/` with a
+    Vikunja CalDAV token. dayGLANCE items are not in CalDAV.
+  - *Send and read:* REST with `Authorization: Bearer <token>`: a `rest_command`
+    posting to `/api/allglance/tasks` (with `repeat` for a series) or patching
+    `/api/allglance/tasks/dayglance/<id>` with `{"done": true}`, and a REST sensor on
+    `/api/allglance/days/<date>`.
+  - *MCP:* HA's MCP client signs in with OAuth only, and the gateway uses tokens, so
+    HA can't add `/mcp` as a server yet.
 - **Export:** `vikunja dump` (CLI, whole instance) and the v2
   `/user/export/request` endpoint; CSV and other import via `/migration/*`.
 - dayGLANCE tasks are not in CalDAV by themselves; they reach the gateway through

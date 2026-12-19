@@ -141,3 +141,58 @@ describe('omi adapter', () => {
     equal('omi_day_summary' in (await gw.getDay('2026-10-27')), false);
   });
 });
+
+// The rebuilt house Omi (omi-local, Go, :8125): MCP at /mcp with a read key, tools already
+// named omi_*, and omi_day answering as text.
+function fakeHouseOmi() {
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (req.url === '/healthz') { res.end('ok\n'); return; }
+      if (req.url !== '/mcp') { res.statusCode = 404; res.end(); return; }
+      if (req.headers.authorization !== 'Bearer omi_read_test') { res.statusCode = 401; res.end('{"error":"bad key"}'); return; }
+      const msg = JSON.parse(body || '{}');
+      if (msg.method === 'notifications/initialized') { res.statusCode = 202; res.end(); return; }
+      const tools = ['omi_search', 'omi_day', 'omi_conversation', 'omi_memories'].map((name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} } }));
+      const day = '2026-12-19: 2 conversations\nDay summary: Porch and plans. You talked about the porch light.\n- [2] 16:32 Porch: fix the light\n- [1] 15:51 Dentist: call tomorrow\n- plan heard: 2026-12-20 18:30 Game night\n- to do: Order coffee filters\n';
+      const result = msg.method === 'tools/list' ? { tools }
+        : msg.method === 'tools/call' ? { content: [{ type: 'text', text: msg.params.arguments?.date === '2026-12-18' ? '2026-12-18: 0 conversations\n' : day }], isError: false }
+        : { capabilities: { tools: {} } };
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
+    });
+  });
+  return new Promise((r) => srv.listen(0, '127.0.0.1', () => r({ srv, url: `http://127.0.0.1:${srv.address().port}` })));
+}
+
+describe('omi adapter: the house Omi', () => {
+  let fake;
+  before(async () => { fake = await fakeHouseOmi(); });
+  after(() => fake.srv.close());
+  const adapter = (token = 'omi_read_test') => new OmiAdapter({ roster: new Roster(), config: { omi: { enabled: true, url: fake.url, token, tools: 'core' } } });
+
+  it('offers its four read tools under their own names (no omi_omi_)', async () => {
+    const names = (await adapter().dynamicTools()).map((t) => t.name).sort();
+    deepEqual(names, ['omi_conversation', 'omi_day', 'omi_memories', 'omi_search']);
+  });
+
+  it('turns omi_day into the day summary; an empty day is null', async () => {
+    const a = adapter();
+    const d = await a.daySummary('2026-12-19');
+    equal(d.source, 'omi_day');
+    equal(d.headline, 'Porch and plans');
+    equal(d.overview, 'You talked about the porch light.');
+    equal(d.conversations, 2);
+    deepEqual(d.plans, ['2026-12-20 18:30 Game night']);
+    deepEqual(d.todos, ['Order coffee filters']);
+    equal(d.highlights.length, 2);
+    equal(await a.daySummary('2026-12-18'), null);
+  });
+
+  it('status is ok from /healthz; a wrong key gives no tools rather than falling back silently', async () => {
+    ok((await adapter().status()).ok);
+    deepEqual(await adapter('omi_read_wrong').dynamicTools(), []);
+  });
+});
+

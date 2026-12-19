@@ -168,7 +168,18 @@ export class TokenStore {
 
 /* ------------------------------------------------------------------ requests */
 
-const bearer = (req) => String(req.headers?.authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+// Bearer <token>, or Basic with the token as the password (any username): calendar apps
+// such as Home Assistant's Remote Calendar and ICSx5 can only send a username and password.
+const bearer = (req) => {
+  const h = String(req.headers?.authorization ?? '').trim();
+  const basic = /^Basic\s+(\S+)$/i.exec(h);
+  if (basic) {
+    const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+    const i = decoded.indexOf(':');
+    return i >= 0 ? decoded.slice(i + 1).trim() : '';
+  }
+  return h.replace(/^Bearer\s+/i, '').trim();
+};
 
 function sameSecret(a, b) {
   const x = Buffer.from(a);
@@ -208,7 +219,9 @@ export function authenticate({ adminToken, store, authentikSecret = '' }) {
       req.scope = ADMIN; // open gateway, as before GATEWAY_TOKEN was set
       return next();
     }
-    res.status(401).json({ error: 'Send Authorization: Bearer <token>: GATEWAY_TOKEN, or a household or person alg_ token.' });
+    // Calendar apps only ask for a username and password after a Basic challenge.
+    if (/\.ics$/.test(String(req.path ?? req.url ?? '').split('?')[0]) && typeof res.set === 'function') res.set('WWW-Authenticate', 'Basic realm="ALLGlance calendar", charset="UTF-8"');
+    res.status(401).json({ error: 'Send Authorization: Bearer <token>: GATEWAY_TOKEN, or a household or person alg_ token (calendar apps: any username, the token as the password).' });
   };
 }
 

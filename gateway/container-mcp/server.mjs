@@ -91,6 +91,29 @@ function buildServer(store, deps) {
     return getDay(date);
   });
 
+  server.registerTool('dayglance_get_days', {
+    description: 'The dayGLANCE schedule for a range of LOCAL dates (from..to inclusive, at most 400 days), with repeating series expanded into their days. For calendar feeds. Times are local wall-clock HH:MM.',
+    inputSchema: {
+      from: z.string().describe('First local date, YYYY-MM-DD.'),
+      to: z.string().describe('Last local date, YYYY-MM-DD (inclusive).'),
+    },
+  }, async ({ from, to }) => {
+    if (!isValidLocalDate(from) || !isValidLocalDate(to)) return err('validation', 'from and to must be real dates as YYYY-MM-DD.');
+    const start = Date.UTC(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10));
+    const end = Date.UTC(+to.slice(0, 4), +to.slice(5, 7) - 1, +to.slice(8, 10));
+    const n = Math.round((end - start) / 86400000) + 1;
+    if (n < 1 || n > 400) return err('validation', 'to must be on or after from, at most 400 days later.');
+    const state = await readState(); // one read for the whole range
+    const days = [];
+    for (let i = 0; i < n; i++) {
+      const date = new Date(start + i * 86400000).toISOString().slice(0, 10);
+      const r = handleMcpRequest(state, { method: 'get_day', params: { date, include_native: false } });
+      if (!r.ok) return err(r.error.code, r.error.message);
+      if (r.data.blocks?.length) days.push({ date, blocks: r.data.blocks });
+    }
+    return ok({ from, to, timezone: deps.timeZone(), days });
+  });
+
   server.registerTool('dayglance_list_unscheduled_tasks', {
     description: 'The dayGLANCE inbox: tasks not yet scheduled. Paginated; pass next_cursor back as cursor. Bucket List items are never returned.',
     inputSchema: {
@@ -145,7 +168,7 @@ function buildServer(store, deps) {
     if (!r.ok) return err(r.error.code, r.error.message);
     await store.commit();
     const { undo, ...data } = r.data ?? {};
-    return ok(data);
+    return ok(localStamps(data, deps.timeZone()));
   };
 
   server.registerTool('dayglance_create_task', {
@@ -158,6 +181,14 @@ function buildServer(store, deps) {
       start: z.string().optional().describe('Local "YYYY-MM-DD HH:MM" (timed) or bare "YYYY-MM-DD" with all_day.'),
       duration_minutes: z.number().int().optional(),
       all_day: z.boolean().optional(),
+      repeat: z.object({
+        frequency: z.string(),
+        days_of_week: z.array(z.string()).optional(),
+        day_of_month: z.number().int().optional(),
+        nth_weekday: z.object({ week: z.number().int(), day: z.string() }).optional(),
+        until: z.string().optional(),
+        count: z.number().int().optional(),
+      }).passthrough().optional().describe('With start: a repeating series. frequency daily|weekly|biweekly|monthly|yearly; until YYYY-MM-DD (inclusive) and/or count.'),
     },
   }, async (args) => {
     const planned = planCreateTask(args, deps.timeZone());
@@ -234,6 +265,29 @@ function buildServer(store, deps) {
   }));
 
   return server;
+}
+
+// The vendored write model builds its answers without a time zone, so created_at and
+// completed_at came back on this process's clock (UTC in a container without TZ) while
+// reads use the configured zone. Put them on the
+// local clock here so a create and the next read agree.
+function localStamps(value, timeZone) {
+  if (Array.isArray(value)) return value.map((v) => localStamps(v, timeZone));
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if ((k === 'created_at' || k === 'completed_at') && v && typeof v === 'object'
+      && /^\d{4}-\d{2}-\d{2}$/.test(v.date ?? '') && /^\d{2}:\d{2}$/.test(v.time ?? '')) {
+      const t = new Date(+v.date.slice(0, 4), +v.date.slice(5, 7) - 1, +v.date.slice(8, 10), +v.time.slice(0, 2), +v.time.slice(3, 5)).getTime(); // process-local, as wireStamp wrote it
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+        timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      }).formatToParts(t).map((p) => [p.type, p.value]));
+      out[k] = { ...v, date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+    } else {
+      out[k] = localStamps(v, timeZone);
+    }
+  }
+  return out;
 }
 
 export function startDayglanceMcpServer(opts = {}) {

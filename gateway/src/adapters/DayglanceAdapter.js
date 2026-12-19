@@ -197,7 +197,7 @@ export class DayglanceAdapter extends BaseAdapter {
    * the inbox (optionally with a due_date as its deadline). dayGLANCE priority is
    * 0-3, so higher values are capped.
    */
-  async writeTask({ title, start, due_date, duration_minutes, all_day, priority, notes, owner_id } = {}) {
+  async writeTask({ title, start, due_date, duration_minutes, all_day, priority, notes, owner_id, repeat } = {}) {
     const args = { title };
     if (notes) args.notes = notes;
     // A household member (id from allglance_list_users): dayGLANCE's create takes it as assignee_id
@@ -210,10 +210,20 @@ export class DayglanceAdapter extends BaseAdapter {
       args.start = start;
       if (duration_minutes) args.duration_minutes = duration_minutes;
       if (all_day) args.all_day = true;
+      // A repeating series (frequency, days_of_week, until, count…): dayGLANCE validates it.
+      if (repeat) args.repeat = repeat;
     } else if (due_date) {
       args.deadline = due_date;
     }
     const res = await this.#call('dayglance_create_task', args);
+    if (res?.series) {
+      // One repeating series: the task is the series (its id), shown as its first occurrence.
+      const raw = { ...(res.first_occurrence ?? {}), id: res.series.id, title: res.series.title ?? title };
+      const task = taskOf('dayglance', raw, null, title);
+      task.repeat = res.series.repeat ?? null;
+      task.next_occurrences = res.next_occurrences ?? [];
+      return task;
+    }
     const raw = res.task ?? res.block ?? res;
     return taskOf('dayglance', raw, null, title);
   }
@@ -246,7 +256,10 @@ export class DayglanceAdapter extends BaseAdapter {
     }
     if (!last) throw new Error('nothing to update');
     const raw = last.task ?? last.block ?? last;
-    return taskOf('dayglance', { id: taskId, ...raw }, null);
+    const task = taskOf('dayglance', { id: taskId, ...raw }, null, patch.title);
+    // A completion answer carries no title: say nothing rather than "(untitled)".
+    if (raw.title == null && patch.title === undefined) task.title = null;
+    return task;
   }
 
   /**
@@ -286,6 +299,20 @@ export class DayglanceAdapter extends BaseAdapter {
     const scoped = owner ? blocks.filter((b) => b.owner_id === owner) : blocks;
     const forDate = date ? scoped.filter((b) => b.date === date) : scoped;
     return { blocks: forDate };
+  }
+
+  /** Every block from..to (series expanded) for calendar feeds: { timezone, blocks }. */
+  async readRange(from, to) {
+    const res = await this.#call('dayglance_get_days', { from, to });
+    const blocks = [];
+    for (const day of res?.days ?? []) {
+      for (const b of day.blocks ?? []) {
+        const ids = Array.isArray(b.assignedUserSyncIds) ? b.assignedUserSyncIds : [];
+        const owner = ids.length ? String(ids[0]) : (b.assignee_id != null && b.assignee_id !== '' ? String(b.assignee_id) : null);
+        blocks.push({ ...b, date: b.date ?? day.date, owner_id: owner });
+      }
+    }
+    return { timezone: res?.timezone ?? null, blocks };
   }
 
   async readChores(owner = null) {

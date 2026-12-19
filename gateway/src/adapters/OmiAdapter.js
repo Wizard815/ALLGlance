@@ -1,8 +1,11 @@
 // Omi (Wizard815/omi-local): the wearable's conversations, memories, action items and
 // day summaries, surfaced through the gateway so one MCP endpoint covers the whole day.
 //
-// Omi runs its own Streamable HTTP MCP server at <OMI_URL>/v1/mcp (bearer `omi_mcp_...`
-// key, created in the Omi app under Settings -> Developer -> MCP). This adapter proxies
+// Two Omi servers are understood. The rebuilt house Omi (Go, port 8125) answers MCP at
+// <OMI_URL>/mcp with a person's read key (`omi_read_...`, Omi page -> Devices & keys ->
+// Make a read key) and names its tools omi_search, omi_day, omi_conversation, omi_memories.
+// The older Omi backend answers at <OMI_URL>/v1/mcp (bearer `omi_mcp_...`, created in the
+// Omi app under Settings -> Developer -> MCP). The adapter tries /mcp first and falls back. This adapter proxies
 // its tools as omi_* (the way VikunjaAdapter surfaces vikunja_native_*) and adds the
 // day summary to allglance_get_day. It owns no tasks here: Omi's action items reach
 // Vikunja through CalDAV (Omi's own sync against /dav) or the allglance task
@@ -34,6 +37,9 @@ export class OmiAdapter extends BaseAdapter {
   #token;
   #mode;
   #client;
+  #house;
+  #classic;
+  #flavor = null;
   #cache = { at: 0, tools: [], names: new Set() };
   #warned = false;
 
@@ -44,11 +50,27 @@ export class OmiAdapter extends BaseAdapter {
     this.#baseUrl = String(cfg.url ?? '').replace(/\/+$/, '');
     this.#token = cfg.token ?? '';
     this.#mode = cfg.tools ?? 'core';
-    this.#client = new McpHttpClient({
-      url: `${this.#baseUrl}/v1/mcp`,
-      token: this.#token,
-      clientName: 'allglance-gateway',
-    });
+    this.#house = new McpHttpClient({ url: `${this.#baseUrl}/mcp`, token: this.#token, clientName: 'allglance-gateway' });
+    this.#classic = new McpHttpClient({ url: `${this.#baseUrl}/v1/mcp`, token: this.#token, clientName: 'allglance-gateway' });
+    this.#client = this.#house;
+  }
+
+  /** The house Omi (/mcp, omi_day) or the classic one (/v1/mcp): tools/list from whichever answers. */
+  async #listTools() {
+    try {
+      const listed = await this.#house.listTools();
+      if (listed.some((t) => t.name === 'omi_day')) {
+        this.#client = this.#house;
+        this.#flavor = 'house';
+        return listed;
+      }
+    } catch (err) {
+      if (/ -> 401 /.test(err.message)) throw err; // the house Omi refused the key: say so, don't hide it
+    }
+    const listed = await this.#classic.listTools();
+    this.#client = this.#classic;
+    this.#flavor = 'classic';
+    return listed;
   }
 
   /** Omi's MCP tools, prefixed omi_, cached for five minutes. Never throws. */
@@ -58,12 +80,14 @@ export class OmiAdapter extends BaseAdapter {
     let tools = [];
     let names = new Set();
     try {
-      const listed = await this.#client.listTools();
+      const listed = await this.#listTools();
       names = new Set(listed.map((t) => t.name));
+      // The house Omi's tools are all read-only and already named omi_*.
+      const house = this.#flavor === 'house';
       tools = listed
-        .filter((t) => this.#mode === 'all' || CORE_TOOLS.has(t.name))
+        .filter((t) => house || this.#mode === 'all' || CORE_TOOLS.has(t.name))
         .map((t) => ({
-          name: `${PREFIX}${t.name}`,
+          name: house && t.name.startsWith(PREFIX) ? t.name : `${PREFIX}${t.name}`,
           description: `[Omi: the wearable's conversations, memories, tasks and day summaries.] ${ONE_LINE(t.description)}`,
           inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
           handler: async (args) => this.#client.callTool(t.name, args ?? {}),
@@ -93,6 +117,7 @@ export class OmiAdapter extends BaseAdapter {
    * shapes share headline / overview / conversations, and say which one they are in `source`.
    */
   async daySummary(date) {
+    if (await this.#offers('omi_day')) return this.#houseDay(date);
     if (await this.#offers('get_day_review')) {
       const out = await this.#client.callTool('get_day_review', { date });
       const payload = out?.structuredContent ?? parseText(out);
@@ -126,15 +151,44 @@ export class OmiAdapter extends BaseAdapter {
     };
   }
 
+  /** The house Omi's omi_day answer (text) as the compact day summary. */
+  async #houseDay(date) {
+    const out = await this.#client.callTool('omi_day', { date });
+    if (out?.isError) throw new Error(parseRaw(out) || 'Omi refused omi_day');
+    const text = parseRaw(out);
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const count = /: (\d+) conversations?$/.exec(lines[0] ?? '');
+    const conversations = count ? Number(count[1]) : undefined;
+    const summary = lines.find((l) => l.startsWith('Day summary: '));
+    const items = lines.filter((l) => l.startsWith('- '));
+    if (!conversations && !summary && !items.length) return null;
+    const [headline, ...rest] = summary ? summary.slice('Day summary: '.length).split('. ') : [''];
+    return {
+      source: 'omi_day',
+      headline: headline ?? '',
+      overview: rest.join('. '),
+      highlights: items.filter((l) => /^- \[\d+\]/.test(l)).map((l) => l.replace(/^- \[\d+\] /, '')),
+      plans: items.filter((l) => l.startsWith('- plan heard: ')).map((l) => l.slice('- plan heard: '.length)),
+      todos: items.filter((l) => l.startsWith('- to do: ')).map((l) => l.slice('- to do: '.length)),
+      conversations,
+    };
+  }
+
   async status() {
     try {
-      await fetchJson(`${this.#baseUrl}/health`, { timeoutMs: 5000 });
+      // The house Omi answers /healthz, the classic backend /health.
+      await fetchJson(`${this.#baseUrl}/healthz`, { timeoutMs: 5000 }).catch(() => fetchJson(`${this.#baseUrl}/health`, { timeoutMs: 5000 }));
       const tools = (await this.dynamicTools()).length;
       return { ok: true, authenticated: !!this.#token, label: this.label, mcpTools: tools };
     } catch (err) {
       return { ok: false, error: err.message, label: this.label };
     }
   }
+}
+
+/** The first text block of a tools/call answer, as is. */
+function parseRaw(out) {
+  return String(out?.content?.find?.((c) => c.type === 'text')?.text ?? '');
 }
 
 /** Omi answers tools/call with one text block holding the JSON result. */
