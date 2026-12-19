@@ -28,8 +28,8 @@ export const SETTINGS = [
   { key: 'ENABLE_CALDAV_PROXY', label: 'Serve CalDAV at /dav', group: 'Vikunja', type: 'bool', def: 'true', help: 'Let phones, Home Assistant and Omi use the gateway as their CalDAV server.' },
   { key: 'DAYGLANCE_MCP_TOKEN', label: 'dayGLANCE MCP token', group: 'Apps', type: 'secret', def: '', help: 'Must match the token the dayglance-mcp service was started with (.env.allglance).' },
   { key: 'ENABLE_OMI', label: 'Omi', group: 'Omi', type: 'bool', def: 'true', help: 'Needs the Omi address below.' },
-  { key: 'OMI_URL', label: 'Omi address', group: 'Omi', type: 'url', def: '', help: 'Where Omi\'s backend answers, e.g. http://192.168.1.20:8000 (a LAN address). Blank: Omi is off.' },
-  { key: 'OMI_MCP_TOKEN', label: 'Omi MCP key', group: 'Omi', type: 'secret', def: '', help: 'Omi app: Settings, Developer, MCP, Create Key (omi_mcp_...).' },
+  { key: 'OMI_URL', label: 'Omi address', group: 'Omi', type: 'url', def: '', help: 'Where Omi answers: the house Omi, e.g. http://192.168.1.20:8125 (a LAN address; the older Omi backend used :8000). Blank: Omi is off.' },
+  { key: 'OMI_MCP_TOKEN', label: 'Omi MCP key', group: 'Omi', type: 'secret', def: '', help: 'House Omi: its page, Devices & keys, Make a read key (omi_read_..., one person\'s, read-only). Older Omi app: Settings, Developer, MCP, Create Key (omi_mcp_...).' },
   { key: 'OMI_TOOLS', label: 'Omi tools', group: 'Omi', type: 'enum', options: ['core', 'all', 'off'], def: 'core', help: 'core: read-only everyday tools. all: everything the key allows, writes included. off: only the day summary.' },
 ];
 
