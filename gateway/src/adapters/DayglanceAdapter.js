@@ -216,6 +216,14 @@ export class DayglanceAdapter extends BaseAdapter {
       args.deadline = due_date;
     }
     const res = await this.#call('dayglance_create_task', args);
+    if (res?.series) {
+      // One repeating series: the task is the series (its id), shown as its first occurrence.
+      const raw = { ...(res.first_occurrence ?? {}), id: res.series.id, title: res.series.title ?? title };
+      const task = taskOf('dayglance', raw, null, title);
+      task.repeat = res.series.repeat ?? null;
+      task.next_occurrences = res.next_occurrences ?? [];
+      return task;
+    }
     const raw = res.task ?? res.block ?? res;
     return taskOf('dayglance', raw, null, title);
   }

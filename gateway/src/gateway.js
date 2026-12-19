@@ -138,6 +138,16 @@ export class Gateway {
   async createTask(data, scope = ADMIN) {
     const target = data.source ? this.#adapters.get(data.source) : this.#adapters.get('vikunja');
     if (!target) throw new GatewayError('No writable task source configured', 503);
+    // Repeating series live only in dayGLANCE and need a first day. Checked here so
+    // REST and MCP refuse the same things instead of quietly making a one-off task.
+    if (data.repeat !== undefined && data.repeat !== null) {
+      if (target.source !== 'dayglance' || !data.start) {
+        throw new GatewayError('repeat needs source "dayglance" and a start: only dayGLANCE keeps repeating series. Nothing was changed.', 400);
+      }
+      if (typeof data.repeat !== 'object' || Array.isArray(data.repeat) || typeof data.repeat.frequency !== 'string') {
+        throw new GatewayError('repeat must be an object with a frequency (daily, weekly, biweekly, monthly or yearly). Nothing was changed.', 400);
+      }
+    }
     // A person's own agent creates tasks for that person unless it names someone else.
     if (scope.kind === 'person' && (data.owner_id === undefined || data.owner_id === null || data.owner_id === '')) {
       data = { ...data, owner_id: this.#personIdFor(scope, target.source) };
@@ -168,6 +178,9 @@ export class Gateway {
    *  A scoped caller may not change a private task that is not theirs. */
   async updateTask(source, id, patch, scope = ADMIN) {
     const target = this.#adapters.get(source);
+    if (patch && patch.repeat !== undefined) {
+      throw new GatewayError('A task\'s repeat can\'t be changed here: delete the series in dayGLANCE and create it again with repeat. Nothing was changed.', 400);
+    }
     if (!target) throw new GatewayError(`Unknown or disabled source ${source}`, 404);
     if (typeof target.updateTask !== 'function') {
       throw new GatewayError(source === 'dayglance'
