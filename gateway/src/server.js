@@ -81,6 +81,10 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
     }
   }
 
+  // The bare address (glance.<domain>) used to answer Express's "Cannot GET /": send people
+  // to the admin page. CalDAV clients PROPFIND /, which the CalDAV proxy above still handles.
+  app.get('/', (_req, res) => res.redirect(302, '/admin'));
+
   // Health + introspection.
   app.get('/health', async (_req, res) => {
     const out = await gateway.health();
