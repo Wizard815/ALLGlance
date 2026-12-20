@@ -265,7 +265,9 @@ docker exec allglance node scripts/tokens.mjs add-person <owner_id> wizard --aut
 ```
 
 The person token decides what they see (its owner id and `--also` ids); without
-`--authentik` the token's name is matched. Never admin, never household. A bearer
+`--authentik` the token's name is matched. Never admin, never household. A shared
+login such as `family` maps to a guest token instead (`tokens.mjs add-guest family
+--authentik family`): calendars only, see [docs/caldav.md](docs/caldav.md). A bearer
 token, when sent, still wins.
 
 ## Install guide

@@ -12,7 +12,7 @@ import { createCaldavServer } from './caldav/server.js';
 import { createMcpRouter } from './mcp/server.js';
 import { createAdminRouter } from './admin.js';
 import DayglanceMcpClient from './transport/DayglanceMcpClient.js';
-import { TokenStore, authenticate, scopeOf, ADMIN, credentialOf } from './access.js';
+import { TokenStore, authenticate, scopeOf, ADMIN, credentialOf, davScope } from './access.js';
 import { VikunjaTokenKeeper } from './vikunjaTokenKeeper.js';
 
 import { timingSafeEqual } from 'node:crypto';
@@ -44,7 +44,7 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
       tokenLogin: {
         enabled: () => config.caldav.tokenLogin,
         isAdmin,
-        resolve: (secret) => (isAdmin(secret) ? ADMIN : (() => { const r = tokens.lookup(secret); return r ? scopeOf(r) : null; })()),
+        resolve: (secret) => davScope(secret, { isAdmin, tokens }),
         credentials: () => (process.env.VIKUNJA_USERNAME && process.env.VIKUNJA_PASSWORD ? { username: process.env.VIKUNJA_USERNAME, password: process.env.VIKUNJA_PASSWORD } : null),
       },
     }));

@@ -4,6 +4,9 @@
 //              without a token is admin too (the open gateway the start-up log warns about).
 //   household  a blanket family token: shared items and every member's non-private items.
 //   person     one roster member's token: what household sees, plus their own private items.
+//   guest      a calendars-only token (the Family tablet, the family Authentik login): no tasks,
+//              days, chores, milestones, Omi or MCP tools; only the /caldav calendars and lists
+//              that name it (or the term "guest"), and their approvals. Never dayGLANCE.
 //
 // Scoped tokens are made with scripts/tokens.mjs, printed once, and kept here only as
 // sha-256 hashes in a JSON file on the data volume (ALLGLANCE_TOKENS_FILE).
@@ -25,7 +28,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, chmodSync, statSync
 import { dirname } from 'node:path';
 
 export const TOKEN_PREFIX = 'alg_';
-export const KINDS = ['household', 'person'];
+export const KINDS = ['household', 'person', 'guest'];
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
 
 export const ADMIN = Object.freeze({ kind: 'admin', name: null, owner_id: null, ids: Object.freeze([]) });
@@ -66,7 +69,7 @@ function writeTokens(file, tokens) {
  * @param {{ kind: 'household'|'person', name: string, owner_id?: string, also?: string[] }} spec
  */
 export function issueToken(file, { kind, name, owner_id = null, also = [], authentik = null }) {
-  if (!KINDS.includes(kind)) throw new Error(`kind must be household or person, got "${kind}"`);
+  if (!KINDS.includes(kind)) throw new Error(`kind must be household, person or guest, got "${kind}"`);
   if (!NAME_RE.test(String(name ?? ''))) throw new Error(`give the token a short name (letters, digits, . _ -), e.g. kitchen-tablet; got "${name ?? ''}"`);
   if (kind === 'person' && !String(owner_id ?? '').trim()) throw new Error('a person token needs the owner_id it belongs to (see GET /api/allglance/users)');
   const tokens = readTokens(file);
@@ -77,7 +80,7 @@ export function issueToken(file, { kind, name, owner_id = null, also = [], authe
     kind,
     owner_id: kind === 'person' ? String(owner_id).trim() : null,
     ...(kind === 'person' && also.length ? { also: [...new Set(also.map((x) => String(x).trim()).filter(Boolean))] } : {}),
-    ...(kind === 'person' && String(authentik ?? '').trim() ? { authentik: String(authentik).trim().toLowerCase() } : {}),
+    ...(kind !== 'household' && String(authentik ?? '').trim() ? { authentik: String(authentik).trim().toLowerCase() } : {}),
     hash: sha256(token),
     created: new Date().toISOString().slice(0, 10),
   };
@@ -102,6 +105,7 @@ export function scopeOf(record) {
     const ids = [String(record.owner_id), ...(record.also ?? []).map(String)];
     return Object.freeze({ kind: 'person', name: record.name, owner_id: String(record.owner_id), ids: Object.freeze([...new Set(ids)]) });
   }
+  if (record.kind === 'guest') return Object.freeze({ kind: 'guest', name: record.name, owner_id: null, ids: Object.freeze([]) });
   return Object.freeze({ kind: 'household', name: record.name, owner_id: null, ids: Object.freeze([]) });
 }
 
@@ -154,13 +158,13 @@ export class TokenStore {
     return this.#byHash.size;
   }
 
-  /** The person record an Authentik username maps to (its `authentik`, else its name), or null. */
+  /** The person or guest record an Authentik username maps to (its `authentik`, else its name), or null. */
   byAuthentik(username) {
     const u = String(username ?? '').trim().toLowerCase();
     if (!u) return null;
     this.#load();
     for (const t of this.#byHash.values()) {
-      if (t.kind === 'person' && String(t.authentik ?? t.name).toLowerCase() === u) return t;
+      if ((t.kind === 'person' || t.kind === 'guest') && String(t.authentik ?? t.name).toLowerCase() === u) return t;
     }
     return null;
   }
@@ -202,7 +206,7 @@ export function authenticate({ adminToken, store, authentikSecret = '' }) {
       const scope = authentikScope(req, store, authentikSecret);
       if (scope) {
         req.scope = scope;
-        return next();
+        return guestFence(req, res, next);
       }
     }
     if (adminToken && got && sameSecret(got, adminToken)) {
@@ -213,7 +217,7 @@ export function authenticate({ adminToken, store, authentikSecret = '' }) {
       const record = store?.lookup(got);
       if (record) {
         req.scope = scopeOf(record);
-        return next();
+        return guestFence(req, res, next);
       }
       return res.status(401).json({ error: 'This alg_ token is not known here: it was revoked, mistyped, or made for another gateway.' });
     }
@@ -225,6 +229,19 @@ export function authenticate({ adminToken, store, authentikSecret = '' }) {
     if (/\.ics$/.test(String(req.path ?? req.url ?? '').split('?')[0]) && typeof res.set === 'function') res.set('WWW-Authenticate', 'Basic realm="ALLGlance calendar", charset="UTF-8"');
     res.status(401).json({ error: 'Send Authorization: Bearer <token>: GATEWAY_TOKEN, or a household or person alg_ token (calendar apps: any username, the token as the password).' });
   };
+}
+
+// What a guest token may reach on /api/allglance: who it is, and the calendar approvals
+// (which themselves only show the calendars it may change). Everything else, /mcp included,
+// is refused: tasks, days, chores and milestones are Household's, not the guest's.
+const GUEST_PATHS = [/^\/whoami$/, /^\/caldav(\/|$)/];
+
+function guestFence(req, res, next) {
+  if (req.scope?.kind !== 'guest') return next();
+  const base = String(req.baseUrl ?? '');
+  const path = String(req.path ?? req.url ?? '').split('?')[0];
+  if (base === '/api/allglance' && GUEST_PATHS.some((re) => re.test(path))) return next();
+  return res.status(403).json({ error: 'This is a calendars-only (guest) token. It reads the Family calendars and lists over CalDAV (/caldav/) and nothing else here.' });
 }
 
 /**
@@ -239,6 +256,14 @@ export function authentikScope(req, store, secret) {
   if (!gate || !sameSecret(gate, secret)) return null;
   const record = store.byAuthentik(req.headers?.['x-authentik-username']);
   return record ? scopeOf(record) : null;
+}
+
+/** The scope a token signs in to Vikunja's /dav with, or null. That CalDAV is all of
+ *  Vikunja and cannot be filtered, so a guest (calendars-only) token never gets it. */
+export function davScope(secret, { isAdmin, tokens }) {
+  if (isAdmin(secret)) return ADMIN;
+  const r = tokens?.lookup(secret);
+  return r && r.kind !== 'guest' ? scopeOf(r) : null;
 }
 
 /* ------------------------------------------------------------------ privacy */
@@ -303,9 +328,10 @@ export function privateOwners(item, source, policy) {
   return null; // lastGLANCE and lifeGLANCE carry no privacy marker
 }
 
-/** Whether `scope` may see `item`. */
+/** Whether `scope` may see `item`. A guest sees no task, block, chore or milestone. */
 export function canSee(scope, item, source, policy) {
   if (scope.kind === 'admin') return true;
+  if (scope.kind === 'guest') return false;
   const owners = privateOwners(item, source, policy);
   if (!owners) return true;
   return scope.kind === 'person' && scope.ids.some((id) => owners.has(id));
@@ -320,6 +346,7 @@ export function omiAllowed(scope, policy) {
 /** Why `scope` may not call tool `name`, or null when it may. */
 export function toolRefusal(scope, name, policy) {
   if (scope.kind === 'admin') return null;
+  if (scope.kind === 'guest' && name !== 'allglance_whoami') return `${name}: this is a calendars-only (guest) token; it reads its calendars over CalDAV (/caldav/), not tools.`;
   if (name.startsWith('vikunja_native_')) {
     return `${name} is Vikunja's own tool and cannot hide private tasks, so only the admin token (GATEWAY_TOKEN) may use it. Use the allglance_* tools.`;
   }
@@ -337,6 +364,7 @@ export function whoami(scope, policy, { omiEnabled = false } = {}) {
     ...(scope.kind === 'person' ? { also: scope.ids.filter((id) => id !== scope.owner_id) } : {}),
     name: scope.name ?? null,
     sees_private: scope.kind === 'admin' ? 'all' : scope.kind === 'person' ? 'own' : 'none',
+    ...(scope.kind === 'guest' ? { calendars_only: true } : {}),
     omi: omiEnabled && omiAllowed(scope, policy),
   };
 }

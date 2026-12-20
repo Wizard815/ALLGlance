@@ -3,6 +3,7 @@
 //
 //   docker exec allglance node scripts/tokens.mjs add-household <name>
 //   docker exec allglance node scripts/tokens.mjs add-person <owner_id> [name] [--also <id>]... [--authentik <user>]
+//   docker exec allglance node scripts/tokens.mjs add-guest <name> [--authentik <user>]
 //   docker exec allglance node scripts/tokens.mjs list
 //   docker exec allglance node scripts/tokens.mjs revoke <name>
 //
@@ -11,6 +12,9 @@
 // add-person      one member's token: the same, plus that member's own private items.
 //                 owner_id comes from GET /api/allglance/users. When the same person has another
 //                 id in another app (a Vikunja user id and a dayGLANCE id), add it with --also.
+// add-guest       a calendars-only token (the Family tablet, the family Authentik login):
+//                 only the /caldav calendars and lists that name it (or "guest"), never
+//                 tasks, days, chores, milestones, Omi, dayGLANCE or MCP tools.
 // list            every token, without secrets.
 // revoke <name>   stops that token at once.
 //
@@ -66,6 +70,12 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
       issued('household', record.name, token);
       return { token, record };
     }
+    case 'add-guest': {
+      const { token, record } = issueToken(file, { kind: 'guest', name: rest[0], authentik: args.authentik });
+      issued('guest: calendars only', record.name, token);
+      log(`It sees only calendars that name it: calendars.mjs allow <id> read ${record.name} (or write, propose).`);
+      return { token, record };
+    }
     case 'add-person': {
       const [ownerId, name] = rest;
       if (!ownerId) throw new Error('give the owner_id: add-person <owner_id> [name]. Ids: GET /api/allglance/users');
@@ -79,7 +89,7 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
       const tokens = describeTokens(readTokens(file));
       if (!tokens.length) log(`No household or person tokens in ${file}.`);
       for (const t of tokens) {
-        const who = t.kind === 'person' ? `person ${t.owner_id}${t.also.length ? ` (also ${t.also.join(', ')})` : ''}` : 'household';
+        const who = t.kind === 'person' ? `person ${t.owner_id}${t.also.length ? ` (also ${t.also.join(', ')})` : ''}` : t.kind === 'guest' ? 'guest (calendars only)' : 'household';
         log(`${t.name.padEnd(24)} ${who.padEnd(28)} made ${t.created}`);
       }
       return tokens;

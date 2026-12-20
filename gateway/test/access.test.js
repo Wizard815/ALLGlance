@@ -33,7 +33,7 @@ describe('token file', () => {
     throws(() => issueToken(file, { kind: 'person', name: 'x' }), /needs the owner_id/);
     throws(() => issueToken(file, { kind: 'household', name: 'kitchen' }), /already exists/);
     throws(() => issueToken(file, { kind: 'household', name: 'has space' }), /short name/);
-    throws(() => issueToken(file, { kind: 'admin', name: 'root' }), /household or person/);
+    throws(() => issueToken(file, { kind: 'admin', name: 'root' }), /household, person or guest/);
     const { record } = issueToken(file, { kind: 'person', name: 'sam', owner_id: '2', also: ['u-sam', 'u-sam'] });
     deepEqual(record.also, ['u-sam']);
     deepEqual(scopeOf(record).ids, ['2', 'u-sam']);

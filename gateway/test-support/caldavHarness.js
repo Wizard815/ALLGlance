@@ -32,7 +32,7 @@ export async function startHarness({ port = 0 } = {}) {
     wizard: issueToken(tokensFile, { kind: 'person', name: 'wizard', owner_id: 'u-wiz' }).token,
     madi: issueToken(tokensFile, { kind: 'person', name: 'madi', owner_id: 'u-madi' }).token,
     kiosk1: issueToken(tokensFile, { kind: 'household', name: 'kiosk-1' }).token,
-    kiosk2: issueToken(tokensFile, { kind: 'household', name: 'kiosk-2' }).token,
+    kiosk2: issueToken(tokensFile, { kind: 'guest', name: 'kiosk-2' }).token,
     ha: issueToken(tokensFile, { kind: 'household', name: 'ha' }).token,
   };
   const store = new CalendarStore(join(dir, 'caldav'));
