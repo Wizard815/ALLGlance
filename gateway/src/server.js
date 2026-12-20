@@ -4,6 +4,7 @@
 // routes and MCP router, and boots the dayGLANCE transport (MCP when available,
 // otherwise the Playwright fallback). See DESIGN.md §6-8.
 
+import { startGroceryBridge } from "./groceryBridge.js";
 import express from 'express';
 import config, { enabledAdapters } from './config.js';
 import Gateway from './gateway.js';
@@ -154,6 +155,8 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
 async function main() {
   const { app, keeper } = buildServer();
   keeper?.start();
+  // Family/Household groceries <-> Mealie shopping lists, both ways (needs MEALIE_URL + MEALIE_TOKEN).
+  if (config.events.enabled) startGroceryBridge({ dir: config.events.dir, timeZone: process.env.TZ || "UTC" });
   const { port, host } = config.server;
   app.listen(port, host, () => {
     console.log(`[gateway] AllGLANCE gateway listening on http://${host}:${port}`);
