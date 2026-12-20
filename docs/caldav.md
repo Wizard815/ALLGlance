@@ -70,6 +70,41 @@ docker exec allglance node scripts/calendars.mjs list
 A list's kind is fixed once it holds items. Changes apply at once. `allow <id> read|write <term>` and `deny <id> <term>` change one
 entry. `remove <id>` takes the calendar away and moves its events aside (never deletes).
 
+### Approvals, the change log and undo
+
+Give a token `propose` instead of `write` and its changes wait for a Yes:
+
+```bash
+docker exec allglance node scripts/calendars.mjs allow family propose kiosk-2
+docker exec allglance node scripts/calendars.mjs deny family kiosk-2     # then re-add as propose, if it had write
+```
+
+- A propose token reads the calendar, and an app may add, change and delete there as usual
+  (it answers 201/204, so HA and phones don't show an error). Nothing changes until a token
+  with **write** on that calendar approves. Until then the event is not on the calendar.
+  A newer proposal from the same token for the same event replaces the older one.
+- Every change on the gateway's calendars and lists is logged: direct writes, approved
+  proposals, denials, undos and moves, with who, when, and the event before and after.
+- **Undo** puts the event back as it was before that change. It is logged too, so an undo can
+  be undone. Undo refuses (409) when the event changed again since; undo the newer change first.
+- **Move** puts an event on another calendar of the same kind and takes it off the first,
+  keeping its UID, so it never shows twice. A move can be undone.
+
+REST for Home Assistant (Bearer token, or Basic with the token as the password). Only
+calendars the token may write show up, and only those it may write can be approved:
+
+| Call | What |
+|---|---|
+| `GET /api/allglance/caldav/pending` | `{count, pending: [{id, calendar, kind add/edit/delete, summary, start, by, at}]}`; `?full=1` adds the ICS |
+| `POST …/caldav/pending/<id>/approve` | apply it (409 if the event changed since it was proposed) |
+| `POST …/caldav/pending/<id>/deny` | drop it (logged as `deny`) |
+| `GET …/caldav/log?calendar=family,household&limit=20` | newest first: `{log: [{id, kind, calendar, summary, by, approved_by, at, …}]}` |
+| `POST …/caldav/log/<id>/undo` | undo one change (`{"force": true}` skips the changed-since check) |
+| `POST …/caldav/events/<calendar>/<uid>/move` with `{"to": "family"}` | move an event, one UID |
+
+The log is `changes.jsonl` and the queue `pending.json` in `ALLGLANCE_CALDAV_DIR`. dayGLANCE's
+calendar has no approvals or log here (changes go straight to dayGLANCE).
+
 ### Moving an existing calendar in
 
 `import <id> <file.ics>` splits a calendar file into one event per UID (repeats keep their

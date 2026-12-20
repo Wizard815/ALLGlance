@@ -5,7 +5,8 @@
 //   docker exec allglance node scripts/calendars.mjs add household-groceries --kind todo --name "Household groceries" --write wizard,ha,kiosk-1
 //   docker exec allglance node scripts/calendars.mjs set household [--name ..] [--color #c0803a] [--read ..] [--write ..] [--description ..]
 //   docker exec allglance node scripts/calendars.mjs allow household read kiosk-1      (or write)
-//   docker exec allglance node scripts/calendars.mjs deny household kiosk-1            (from read and write)
+//   docker exec allglance node scripts/calendars.mjs allow family propose kiosk-2      (its changes wait for a Yes)
+//   docker exec allglance node scripts/calendars.mjs deny household kiosk-1            (from read, write and propose)
 //   docker exec allglance node scripts/calendars.mjs list
 //   docker exec allglance node scripts/calendars.mjs import household /data/old.ics   (one object per UID)
 //   docker exec allglance node scripts/calendars.mjs remove household                 (events kept aside, not deleted)
@@ -14,7 +15,9 @@
 // Home Assistant's CalDAV integration shows as a todo entity and Tasks.org/DAVx5 as a list.
 // Access terms for --read/--write (comma-separated): a token name (scripts/tokens.mjs list),
 // "household" (every household token), "person" (every person token), "owner:<id>", or "*".
-// The admin token always reads and writes. write includes read. Changes apply at once.
+// The admin token always reads and writes. write includes read. propose: the token reads, and
+// what it adds, changes or deletes waits until a token with write approves it
+// (/api/allglance/caldav/pending; HA's approval card). Every change is logged and can be undone. Changes apply at once.
 // The folder is $ALLGLANCE_CALDAV_DIR (default /data/caldav); --dir <path> overrides it.
 
 import { readFileSync } from 'node:fs';
@@ -25,7 +28,7 @@ function parseArgs(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    const m = /^--(name|kind|color|read|write|description|dir)$/.exec(a);
+    const m = /^--(name|kind|color|read|write|propose|description|dir)$/.exec(a);
     if (m) out[m[1]] = argv[++i] ?? '';
     else if (a === '-h' || a === '--help') out.help = true;
     else out._.push(a);
@@ -75,14 +78,14 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
   const args = parseArgs(argv);
   const [cmd, id, ...rest] = args._;
   const store = new CalendarStore(args.dir || env.ALLGLANCE_CALDAV_DIR || '/data/caldav', { timeZone: env.TZ || 'UTC' });
-  const show = (c) => `${c.id.padEnd(18)} ${(c.kind === 'todo' ? 'to-do' : 'event').padEnd(6)} ${String(c.name ?? '').padEnd(24)} read: ${(c.read ?? []).join(',') || '-'}  write: ${(c.write ?? []).join(',') || '-'}  (${store.list(c.id).length} ${c.kind === 'todo' ? 'items' : 'events'})`;
+  const show = (c) => `${c.id.padEnd(18)} ${(c.kind === 'todo' ? 'to-do' : 'event').padEnd(6)} ${String(c.name ?? '').padEnd(24)} read: ${(c.read ?? []).join(',') || '-'}  write: ${(c.write ?? []).join(',') || '-'}${(c.propose ?? []).length ? `  propose: ${c.propose.join(',')}` : ''}  (${store.list(c.id).length} ${c.kind === 'todo' ? 'items' : 'events'})`;
   switch (cmd) {
     case 'add':
     case 'set': {
       if (!id) throw new Error(`usage: calendars.mjs ${cmd} <id> [--name ..] [--read ..] [--write ..]`);
       if (cmd === 'add' && store.calendar(id)) throw new Error(`calendar "${id}" exists; use set`);
       if (cmd === 'set' && !store.calendar(id)) throw new Error(`no calendar "${id}"; use add`);
-      const c = store.upsertCalendar({ id, name: args.name, kind: args.kind, color: args.color, description: args.description, read: list(args.read), write: list(args.write) });
+      const c = store.upsertCalendar({ id, name: args.name, kind: args.kind, color: args.color, description: args.description, read: list(args.read), write: list(args.write), propose: list(args.propose) });
       log(show(c));
       log(`Address: /caldav/calendars/${c.id}/ (${c.kind === 'todo' ? 'to-do list' : 'calendar'})  (CalDAV apps: add /caldav/ with any username and a token as the password)`);
       return 0;
@@ -90,7 +93,7 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
     case 'allow': {
       const [right, term] = rest;
       const c = store.calendar(id);
-      if (!c || !['read', 'write'].includes(right) || !term) throw new Error('usage: calendars.mjs allow <id> read|write <term>');
+      if (!c || !['read', 'write', 'propose'].includes(right) || !term) throw new Error('usage: calendars.mjs allow <id> read|write|propose <term>');
       log(show(store.upsertCalendar({ id, [right]: [...(c[right] ?? []), term] })));
       return 0;
     }
@@ -98,7 +101,7 @@ export async function run(argv, { env = process.env, log = console.log } = {}) {
       const [term] = rest;
       const c = store.calendar(id);
       if (!c || !term) throw new Error('usage: calendars.mjs deny <id> <term>');
-      log(show(store.upsertCalendar({ id, read: (c.read ?? []).filter((t) => t !== term), write: (c.write ?? []).filter((t) => t !== term) })));
+      log(show(store.upsertCalendar({ id, read: (c.read ?? []).filter((t) => t !== term), write: (c.write ?? []).filter((t) => t !== term), propose: (c.propose ?? []).filter((t) => t !== term) })));
       return 0;
     }
     case 'list': {

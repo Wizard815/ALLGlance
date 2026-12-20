@@ -53,8 +53,9 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
   // Events over CalDAV at /caldav (dayGLANCE + the gateway's own calendars), also before body
   // parsing. Any username, a gateway token as the password. With no GATEWAY_TOKEN set only
   // scoped tokens get in: an open gateway does not mean open calendars.
+  let caldav = null;
   if (config.events.enabled) {
-    app.use(createCaldavServer({
+    app.use(caldav = createCaldavServer({
       dir: config.events.dir,
       gateway,
       timeZone: () => process.env.TZ || 'UTC',
@@ -137,6 +138,9 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
     guard: config.server.token ? requireToken(config.server.token) : undefined,
     tokensFile: config.access.tokensFile,
   }));
+
+  // Calendar approvals, change log, undo and move (/api/allglance/caldav/*), for HA's card.
+  caldav?.routes(app);
 
   // REST gateway routes.
   gateway.registerRoutes(app);

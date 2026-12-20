@@ -40,6 +40,7 @@ export async function startHarness({ port = 0 } = {}) {
   store.upsertCalendar({ id: 'family', name: 'Anderson Family', color: '#4f8a5b', read: ['kiosk-2', 'kiosk-1'], write: ['wizard', 'madi', 'ha'] });
   store.upsertCalendar({ id: 'household-groceries', kind: 'todo', name: 'Household groceries', write: ['wizard', 'ha', 'kiosk-1'] });
   store.upsertCalendar({ id: 'family-tasks', kind: 'todo', name: 'Family tasks', write: ['wizard', 'ha', 'kiosk-1', 'kiosk-2'] });
+  store.upsertCalendar({ id: 'family-board', name: 'Family board', write: ['wizard', 'ha'], propose: ['kiosk-2'] });
 
   // A gateway whose dayGLANCE is a fake that keeps blocks in memory.
   const gw = new Gateway();
@@ -68,7 +69,8 @@ export async function startHarness({ port = 0 } = {}) {
   });
 
   const app = express();
-  app.use(createCaldavServer({
+  let caldav;
+  app.use(caldav = createCaldavServer({
     dir: join(dir, 'caldav'),
     gateway: gw,
     timeZone: () => 'America/Detroit',
@@ -81,6 +83,13 @@ export async function startHarness({ port = 0 } = {}) {
       return r ? scopeOf(r) : null;
     },
   }));
+  app.use(express.json());
+  app.use('/api/allglance', (req, res, next) => {
+    const s = credentialOf(req);
+    req.scope = s === ADMIN_TOKEN ? ADMIN : (tokens.lookup(s) ? scopeOf(tokens.lookup(s)) : null);
+    return req.scope ? next() : res.status(401).json({ error: 'token' });
+  });
+  caldav.routes(app);
   const srv = await new Promise((r) => { const s = app.listen(port, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${srv.address().port}`;
   return { srv, base, dir, store, tokens: t, calls, blocks: () => blocks, reset: () => { blocks = fakeBlocks(); calls.length = 0; } };
