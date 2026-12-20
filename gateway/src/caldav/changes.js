@@ -16,7 +16,9 @@ const newId = () => randomUUID().replace(/-/g, '').slice(0, 16);
 
 export class ChangeLog {
   #file;
-  constructor(dir) { this.#file = join(dir, 'changes.jsonl'); mkdirSync(dir, { recursive: true }); }
+  #dir;
+  // Folders are made on the first write, so starting up never needs a writable data volume.
+  constructor(dir) { this.#dir = dir; this.#file = join(dir, 'changes.jsonl'); }
 
   /** Every entry, oldest first. A torn last line (a crash mid-write) is skipped. */
   all() {
@@ -32,6 +34,7 @@ export class ChangeLog {
 
   add(entry) {
     const e = { id: newId(), at: new Date().toISOString(), ...entry };
+    mkdirSync(this.#dir, { recursive: true });
     appendFileSync(this.#file, JSON.stringify(e) + '\n', { mode: 0o600 });
     return e;
   }
@@ -47,13 +50,15 @@ export class ChangeLog {
 
 export class Pending {
   #file;
-  constructor(dir) { this.#file = join(dir, 'pending.json'); mkdirSync(dir, { recursive: true }); }
+  #dir;
+  constructor(dir) { this.#dir = dir; this.#file = join(dir, 'pending.json'); }
 
   all() {
     try { return JSON.parse(readFileSync(this.#file, 'utf8')).pending ?? []; } catch { return []; }
   }
 
   #save(list) {
+    mkdirSync(this.#dir, { recursive: true });
     const tmp = `${this.#file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify({ pending: list }, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmp, this.#file);

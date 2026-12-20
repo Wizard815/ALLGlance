@@ -335,3 +335,13 @@ async function assertRejects(fn) {
   try { await fn(); } catch { return; }
   throw new Error('expected a refusal');
 }
+
+describe('CalDAV start-up', () => {
+  it('starting needs no writable data folder (the log and queue are made on the first write)', async () => {
+    const { createCaldavServer } = await import('../src/caldav/server.js');
+    const { existsSync } = await import('node:fs');
+    const dir = `/proc/allglance-no-such-dir-${process.pid}`;
+    createCaldavServer({ dir, resolveScope: () => null });
+    ok(!existsSync(dir));
+  });
+});
