@@ -41,9 +41,9 @@ describe('CalDAV /caldav', () => {
 
   it('each token lists only its calendars, with read-only shown in its privileges', async () => {
     const names = async (token) => [...(await (await req('PROPFIND', '/caldav/calendars/', { token, body: PROPFIND_CALS, headers: { depth: '1' } })).text()).matchAll(/<d:displayname>([^<]*)</g)].map((m) => m[1]);
-    deepEqual(await names(ADMIN_TOKEN), ['Calendars', 'dayGLANCE', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks']);
-    deepEqual(await names(h.tokens.ha), ['Calendars', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks']);
-    deepEqual(await names(h.tokens.kiosk2), ['Calendars', 'Anderson Family', 'Family tasks']);
+    deepEqual(await names(ADMIN_TOKEN), ['Calendars', 'dayGLANCE', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks', 'Family board']);
+    deepEqual(await names(h.tokens.ha), ['Calendars', 'Anderson Household', 'Anderson Family', 'Household groceries', 'Family tasks', 'Family board']);
+    deepEqual(await names(h.tokens.kiosk2), ['Calendars', 'Anderson Family', 'Family tasks', 'Family board']);
     const k2 = await (await req('PROPFIND', '/caldav/calendars/family/', { token: h.tokens.kiosk2, body: PROPFIND_CALS, headers: { depth: '0' } })).text();
     match(k2, /<d:read\/>/);
     doesNotMatch(k2, /<d:write\/>/);
@@ -101,6 +101,67 @@ describe('CalDAV /caldav', () => {
     doesNotMatch(asEvents, /milk\.ics/);
     match(await (await req('GET', '/caldav/calendars/household-groceries/', { token: h.tokens.kiosk1 })).text(), /BEGIN:VTODO[\s\S]*SUMMARY:Item milk/);
     equal((await req('DELETE', '/caldav/calendars/household-groceries/milk.ics', { token: h.tokens.kiosk1 })).status, 204);
+  });
+
+  it('propose: a kiosk change waits, write approves or denies, every change is logged and can be undone', async () => {
+    const api = (method, path, { token = h.tokens.ha, body } = {}) => fetch(`${h.base}/api/allglance/caldav${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
+    }).then(async (r) => ({ status: r.status, json: await r.json() }));
+    const ct = { 'content-type': 'text/calendar' };
+    // kiosk 2 may only propose on the Family board: the add answers 201 but is not there yet.
+    const priv = await (await req('PROPFIND', '/caldav/calendars/family-board/', { token: h.tokens.kiosk2, body: PROPFIND_CALS, headers: { depth: '0' } })).text();
+    match(priv, /<d:write\/>/);
+    equal((await req('PUT', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.kiosk2, body: event('bbq'), headers: ct })).status, 201);
+    equal((await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.kiosk2 })).status, 404);
+    // Only tokens with write on that calendar see its queue (kiosk 2 writes only its to-do list).
+    equal((await api('GET', '/pending', { token: h.tokens.kiosk2 })).json.count, 0);
+    let q = await api('GET', '/pending');
+    equal(q.json.count, 1);
+    equal(q.json.pending[0].summary, 'Event bbq');
+    equal(q.json.pending[0].by, 'kiosk-2');
+    equal(q.json.pending[0].kind, 'add');
+    equal((await api('POST', `/pending/${q.json.pending[0].id}/approve`, { token: h.tokens.kiosk2 })).status, 403);
+    const ok1 = await api('POST', `/pending/${q.json.pending[0].id}/approve`);
+    equal(ok1.status, 200);
+    equal(ok1.json.change.approved_by, 'ha');
+    equal((await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.kiosk2 })).status, 200);
+    // A proposed edit, then denied: nothing changes, the deny is logged.
+    await req('PUT', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.kiosk2, body: event('bbq').replace('SUMMARY:Event bbq', 'SUMMARY:Moved bbq'), headers: ct });
+    q = await api('GET', '/pending');
+    equal(q.json.pending[0].kind, 'edit');
+    equal((await api('POST', `/pending/${q.json.pending[0].id}/deny`)).status, 200);
+    match(await (await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).text(), /SUMMARY:Event bbq/);
+    // A direct edit by a write token, then undo, then undo the undo.
+    equal((await req('PUT', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.wizard, body: event('bbq').replace('SUMMARY:Event bbq', 'SUMMARY:Wizard bbq'), headers: ct })).status, 204);
+    let log = (await api('GET', '/log?calendar=family-board')).json.log;
+    deepEqual(log.map((e) => e.kind), ['edit', 'deny', 'add']);
+    equal(log[0].by, 'wizard');
+    const undo = await api('POST', `/log/${log[0].id}/undo`);
+    equal(undo.status, 200);
+    match(await (await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).text(), /SUMMARY:Event bbq/);
+    equal((await api('POST', `/log/${log[0].id}/undo`)).status, 409); // already undone: the event moved on
+    equal((await api('POST', `/log/${undo.json.change.id}/undo`)).status, 200);
+    match(await (await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).text(), /SUMMARY:Wizard bbq/);
+    // A proposed delete waits too; approving an outdated proposal is refused.
+    equal((await req('DELETE', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.kiosk2 })).status, 204);
+    equal((await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).status, 200);
+    const del = (await api('GET', '/pending')).json.pending[0];
+    equal(del.kind, 'delete');
+    await req('PUT', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.wizard, body: event('bbq'), headers: ct });
+    equal((await api('POST', `/pending/${del.id}/approve`)).status, 409);
+    equal((await api('POST', `/pending/${del.id}/deny`)).status, 200);
+    // Move to another calendar keeps the UID (one event, no copy), and can be undone.
+    const mv = await api('POST', '/events/family-board/bbq/move', { body: { to: 'family' } });
+    equal(mv.status, 200);
+    equal((await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).status, 404);
+    match(await (await req('GET', '/caldav/calendars/family/bbq.ics', { token: h.tokens.ha })).text(), /UID:bbq/);
+    equal((await api('POST', '/events/family-board/bbq/move', { body: { to: 'family' } })).status, 404);
+    equal((await api('POST', '/events/family/bbq/move', { body: { to: 'household-groceries' } })).status, 400);
+    equal((await api('POST', `/log/${mv.json.change.id}/undo`)).status, 200);
+    equal((await req('GET', '/caldav/calendars/family-board/bbq.ics', { token: h.tokens.ha })).status, 200);
+    equal((await req('GET', '/caldav/calendars/family/bbq.ics', { token: h.tokens.ha })).status, 404);
+    // kiosk 2 cannot move or undo.
+    equal((await api('POST', '/events/family-board/bbq/move', { token: h.tokens.kiosk2, body: { to: 'family' } })).status, 403);
   });
 
   it('calendar-query with a time-range, and multiget', async () => {
@@ -274,3 +335,13 @@ async function assertRejects(fn) {
   try { await fn(); } catch { return; }
   throw new Error('expected a refusal');
 }
+
+describe('CalDAV start-up', () => {
+  it('starting needs no writable data folder (the log and queue are made on the first write)', async () => {
+    const { createCaldavServer } = await import('../src/caldav/server.js');
+    const { existsSync } = await import('node:fs');
+    const dir = `/proc/allglance-no-such-dir-${process.pid}`;
+    createCaldavServer({ dir, resolveScope: () => null });
+    ok(!existsSync(dir));
+  });
+});

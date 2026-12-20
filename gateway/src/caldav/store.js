@@ -8,7 +8,7 @@
 // Access terms in read/write: "*" any valid token, "household" any household token,
 // "person" any person token, "owner:<id>" a person token for that roster id, or a token's
 // exact name (scripts/tokens.mjs list). The admin token always reads and writes everything.
-// write implies read.
+// write implies read. propose: the token reads, and its changes wait for approval (changes.js).
 
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, chmodSync } from 'node:fs';
@@ -34,11 +34,13 @@ export function termMatches(term, scope) {
   return scope.name === t;
 }
 
+/** read, write and propose rights. propose: changes wait for someone with write to approve. */
 export function access(cal, scope) {
-  if (scope.kind === 'admin') return { read: true, write: true };
+  if (scope.kind === 'admin') return { read: true, write: true, propose: false };
   const write = (cal.write ?? []).some((t) => termMatches(t, scope));
-  const read = write || (cal.read ?? []).some((t) => termMatches(t, scope));
-  return { read, write };
+  const propose = !write && (cal.propose ?? []).some((t) => termMatches(t, scope));
+  const read = write || propose || (cal.read ?? []).some((t) => termMatches(t, scope));
+  return { read, write, propose };
 }
 
 function atomicWrite(file, text, mode = 0o600) {
@@ -94,13 +96,14 @@ export class CalendarStore {
     if (spec.color !== undefined && spec.color !== '' && !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(spec.color)) throw new Error('color is #rrggbb');
     const list = this.calendars();
     const i = list.findIndex((c) => c.id === id);
-    const before = i >= 0 ? list[i] : { id, name: id, kind: 'event', color: '', description: '', read: [], write: [] };
+    const before = i >= 0 ? list[i] : { id, name: id, kind: 'event', color: '', description: '', read: [], write: [], propose: [] };
     if (i >= 0 && spec.kind !== undefined && spec.kind !== (before.kind ?? 'event') && this.list(id).length) {
       throw new Error(`"${id}" already holds ${before.kind === 'todo' ? 'to-dos' : 'events'}; make a new list instead of changing its kind`);
     }
     const next = { ...before, ...Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== undefined)) };
     next.read = [...new Set((next.read ?? []).map(String).filter(Boolean))];
     next.write = [...new Set((next.write ?? []).map(String).filter(Boolean))];
+    next.propose = [...new Set((next.propose ?? []).map(String).filter(Boolean))];
     if (i >= 0) list[i] = next; else list.push(next);
     mkdirSync(join(this.#dir, id), { recursive: true });
     this.saveCalendars(list);

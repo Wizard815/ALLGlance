@@ -35,9 +35,10 @@ def calendars(token):
 
 # Home Assistant signs in with the "ha" household token: Household and Family, not dayGLANCE.
 client, cals = calendars(info["ha"])
-check(set(cals) == {"Anderson Household", "Anderson Family", "Household groceries", "Family tasks"}, f"ha sees the Household and Family calendars and lists only: {sorted(cals)}")
-check(all("VEVENT" in comps for n, (_, comps) in cals.items() if n.startswith("Anderson")), "calendars say they keep VEVENT")
-check(all(comps == ["VTODO"] for n, (_, comps) in cals.items() if not n.startswith("Anderson")), "lists say they keep VTODO only (HA makes todo entities of them)")
+check(set(cals) == {"Anderson Household", "Anderson Family", "Household groceries", "Family tasks", "Family board"}, f"ha sees the Household and Family calendars and lists only: {sorted(cals)}")
+LISTS = {"Household groceries", "Family tasks"}
+check(all(comps == ["VEVENT"] for n, (_, comps) in cals.items() if n not in LISTS), "calendars say they keep VEVENT")
+check(all(comps == ["VTODO"] for n, (_, comps) in cals.items() if n in LISTS), "lists say they keep VTODO only (HA makes todo entities of them)")
 
 household = cals["Anderson Household"][0]
 start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
@@ -55,7 +56,7 @@ check(titles.count("Trash out") >= 3, f"repeating event expands to its weeks: {t
 _, k1 = calendars(info["kiosk1"])
 _, k2 = calendars(info["kiosk2"])
 check(set(k1) == {"Anderson Household", "Anderson Family", "Household groceries", "Family tasks"}, f"kiosk 1 sees both boards: {sorted(k1)}")
-check(set(k2) == {"Anderson Family", "Family tasks"}, f"kiosk 2 sees Family only: {sorted(k2)}")
+check(set(k2) == {"Anderson Family", "Family tasks", "Family board"}, f"kiosk 2 sees Family only: {sorted(k2)}")
 try:
     k2["Anderson Family"][0].add_event(summary="nope", dtstart=start, dtend=start + timedelta(hours=1))
     check(False, "kiosk 2 cannot add events")
@@ -108,6 +109,30 @@ except Exception as e:  # noqa: BLE001
     check(False, f"kiosk 2 adds to Family tasks ({e})")
 check(len(k2["Family tasks"][0].search(todo=True, include_completed=True)) == 1, "kiosk 2 reads Family tasks")
 check(len(household.search(todo=True, include_completed=True)) == 0, "an event calendar answers a to-do search with nothing")
+
+# Propose-only: kiosk 2's create_event on the Family board succeeds for HA, waits for approval.
+import urllib.request
+
+board = k2["Family board"][0]
+try:
+    board.add_event(summary="Cookout", dtstart=start, dtend=start + timedelta(hours=3))
+    check(True, "a propose-only token's create_event does not fail in HA's library")
+except Exception as e:  # noqa: BLE001
+    check(False, f"a propose-only token's create_event does not fail in HA's library ({e})")
+seen = [str(e.vobject_instance.vevent.summary.value) for e in board.search(start=start - timedelta(days=1), end=start + timedelta(days=2), event=True, expand=True)]
+check("Cookout" not in seen, f"it is not on the calendar before approval: {seen}")
+
+
+def api(method, path):
+    r = urllib.request.Request(info["base"] + "/api/allglance/caldav" + path, method=method, headers={"Authorization": "Bearer " + info["ha"]})
+    return json.load(urllib.request.urlopen(r))
+
+
+pend = api("GET", "/pending")["pending"]
+check([p["summary"] for p in pend] == ["Cookout"], f"HA's token sees it waiting: {pend}")
+api("POST", "/pending/%s/approve" % pend[0]["id"])
+seen = [str(e.vobject_instance.vevent.summary.value) for e in board.search(start=start - timedelta(days=1), end=start + timedelta(days=2), event=True, expand=True)]
+check("Cookout" in seen, "after approval kiosk 2 sees it")
 
 print("\n%d failed" % len(fails))
 sys.exit(1 if fails else 0)

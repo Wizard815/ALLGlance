@@ -20,6 +20,7 @@ import { NS, parseXml, kid, kids, find, tag, esc, multistatus, response, statusR
 import { CalendarStore, HrefMap, access, termMatches, OBJECT_RE, MAX_OBJECT } from './store.js';
 import { describe, overlaps, parseUtc, refusal, plainEvent, repeatFromRrule, components, unfold, propsMatch } from './ical.js';
 import { blockObject } from '../ics.js';
+import { ChangeLog, Pending } from './changes.js';
 
 export const DAYGLANCE_ID = 'dayglance';
 const DAY_MS = 86400000;
@@ -83,6 +84,9 @@ export function createCaldavServer({
   const store = new CalendarStore(dir, { timeZone: timeZone() });
   const hrefs = new HrefMap(`${dir}/dayglance-hrefs.json`);
   const cache = new Map(); // scope key -> { at, objects }
+  const log = new ChangeLog(dir);
+  const pending = new Pending(dir);
+  const who = (scope) => (scope.kind === 'admin' ? 'admin' : String(scope.name ?? scope.kind));
 
   const zone = () => timeZone();
   const dayglanceOn = () => Boolean(gateway?.has?.('dayglance'));
@@ -187,7 +191,8 @@ export function createCaldavServer({
       if (entry.cal.color) set(NS.APPLE, 'calendar-color', esc(entry.cal.color));
       set(NS.CS, 'getctag', ctag);
       set(NS.DAV, 'getetag', `"${ctag}"`);
-      set(NS.DAV, 'current-user-privilege-set', PRIV_READ + (entry.write ? PRIV_WRITE : ''));
+      // A propose token may send changes (they wait for approval), so apps must not grey it out.
+      set(NS.DAV, 'current-user-privilege-set', PRIV_READ + (entry.write || entry.propose ? PRIV_WRITE : ''));
       set(NS.DAV, 'supported-report-set', ['calendar-query', 'calendar-multiget'].map((r) => `<d:supported-report><d:report><cal:${r}/></d:report></d:supported-report>`).join(''));
     } else if (kind === 'object') {
       const { obj, withData } = ctx;
@@ -389,7 +394,7 @@ export function createCaldavServer({
   async function put(req, res, r, scope, body) {
     const entry = visible(scope).find((e) => e.cal.id === r.id);
     if (!entry) return send(res, 404, 'No such calendar (or this token may not read it).');
-    if (!entry.write) return xml(res, 403, errorBody(NS.DAV, 'need-privileges', 'This token may read this calendar but not change it.'));
+    if (!entry.write && !entry.propose) return xml(res, 403, errorBody(NS.DAV, 'need-privileges', 'This token may read this calendar but not change it.'));
     if (!OBJECT_RE.test(r.name)) return send(res, 400, 'Event file names are letters, digits and . _ - @ ~ + = (up to 200).');
     const ct = String(req.headers['content-type'] ?? 'text/calendar');
     if (!/^text\/calendar\b/i.test(ct)) return xml(res, 415, errorBody(NS.CAL, 'supported-calendar-data', 'Send text/calendar.'));
@@ -402,7 +407,16 @@ export function createCaldavServer({
     const info = describe(body, zone());
     const clash = store.findUid(entry.cal.id, info.uid, r.name);
     if (clash) return xml(res, 403, `<?xml version="1.0" encoding="utf-8"?>\n<d:error xmlns:d="DAV:" xmlns:cal="${NS.CAL}"><cal:no-uid-conflict><d:href>${esc(href('calendars', entry.cal.id, clash.name))}</d:href></cal:no-uid-conflict></d:error>\n`);
-    const { created, etag } = store.put(entry.cal.id, r.name, body.replace(/\r?\n/g, '\r\n'));
+    const text = body.replace(/\r?\n/g, '\r\n');
+    const kind = existing ? 'edit' : 'add';
+    if (!entry.write) {
+      // Propose only: kept for approval, not applied. 201/204 because calendar apps (HA's caldav
+      // library included) treat anything else as a failed save; it shows once approved.
+      pending.add({ calendar: entry.cal.id, name: r.name, uid: info.uid, kind, by: who(scope), before: existing?.text ?? null, after: text, base_etag: existing?.etag ?? null });
+      return send(res, existing ? 204 : 201, '', undefined, { 'x-allglance-pending': 'waiting for approval' });
+    }
+    const { created, etag } = store.put(entry.cal.id, r.name, text);
+    log.add({ calendar: entry.cal.id, name: r.name, uid: info.uid, kind, by: who(scope), before: existing?.text ?? null, after: text });
     return send(res, created ? 201 : 204, '', undefined, { etag });
   }
 
@@ -410,16 +424,150 @@ export function createCaldavServer({
     const entry = visible(scope).find((e) => e.cal.id === r.id);
     if (!entry) return send(res, 404, 'No such calendar (or this token may not read it).');
     if (r.kind !== 'object') return send(res, 403, 'Calendars are added and removed with scripts/calendars.mjs, not over CalDAV.');
-    if (!entry.write) return xml(res, 403, errorBody(NS.DAV, 'need-privileges', 'This token may read this calendar but not change it.'));
+    if (!entry.write && !entry.propose) return xml(res, 403, errorBody(NS.DAV, 'need-privileges', 'This token may read this calendar but not change it.'));
     const obj = await objectOf(entry, scope, r.name);
     if (!obj) return send(res, 404, 'Not found.');
     if (req.headers['if-match'] && !etagIn(req.headers['if-match'], obj.etag)) return send(res, 412, 'The event changed since you read it (ETag mismatch).');
     if (entry.builtin) return xml(res, 403, errorBody(NS.DAV, 'need-privileges', 'dayGLANCE events are deleted in dayGLANCE itself; its connection has no delete.'));
+    if (!entry.write) {
+      pending.add({ calendar: entry.cal.id, name: r.name, uid: obj.info.uid, kind: 'delete', by: who(scope), before: obj.text, after: null, base_etag: obj.etag });
+      return send(res, 204, '', undefined, { 'x-allglance-pending': 'waiting for approval' });
+    }
     store.delete(entry.cal.id, r.name);
+    log.add({ calendar: entry.cal.id, name: r.name, uid: obj.info.uid, kind: 'delete', by: who(scope), before: obj.text, after: null });
     return send(res, 204, '');
   }
 
-  return async function caldav(req, res, next) {
+  /* ---------------------------------------------------------------- approvals, log, undo, move */
+
+  const summaryOf = (text) => {
+    if (!text) return null;
+    const c = components(text).find((x) => x.type === 'VEVENT' || x.type === 'VTODO');
+    const p = c?.props.find((x) => x.name === 'SUMMARY');
+    return p ? p.value.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1') : null;
+  };
+  const startOf = (text) => {
+    if (!text) return null;
+    const c = components(text).find((x) => x.type === 'VEVENT' || x.type === 'VTODO');
+    const p = c?.props.find((x) => x.name === 'DTSTART') ?? c?.props.find((x) => x.name === 'DUE');
+    return p ? p.value : null;
+  };
+  const same = (a, b) => (a ?? null) === (b ?? null) || (a != null && b != null && a.replace(/\r?\n/g, '\r\n') === b.replace(/\r?\n/g, '\r\n'));
+  const calsFor = (scope, right) => store.calendars().filter((c) => access(c, scope)[right]).map((c) => c.id);
+  const fail = (status, message) => Object.assign(new Error(message), { status });
+
+  /** Make (calendar, name) hold `text` (null: remove it). */
+  function setObject(calendar, name, text) {
+    if (text == null) store.delete(calendar, name); else store.put(calendar, name, text);
+  }
+
+  function approve(id, scope) {
+    const p = pending.get(id);
+    if (!p) throw fail(404, 'No such pending change (approved, denied or replaced already).');
+    if (!calsFor(scope, 'write').includes(p.calendar)) throw fail(403, `This token may not change ${p.calendar}, so it cannot approve changes to it.`);
+    const cur = store.get(p.calendar, p.name);
+    if ((cur?.etag ?? null) !== (p.base_etag ?? null)) throw fail(409, 'The event changed after this was proposed. Deny it, or look at the event and propose again.');
+    if (p.after) {
+      const clash = store.findUid(p.calendar, describe(p.after).uid, p.name);
+      if (clash) throw fail(409, 'Another event with the same UID is in that calendar now.');
+    }
+    setObject(p.calendar, p.name, p.after);
+    pending.remove(id);
+    return log.add({ calendar: p.calendar, name: p.name, uid: p.uid, kind: p.kind, by: p.by, approved_by: who(scope), proposed_at: p.at, before: p.before, after: p.after });
+  }
+
+  function deny(id, scope) {
+    const p = pending.get(id);
+    if (!p) throw fail(404, 'No such pending change.');
+    if (!calsFor(scope, 'write').includes(p.calendar)) throw fail(403, `This token may not change ${p.calendar}, so it cannot deny changes to it.`);
+    pending.remove(id);
+    return log.add({ calendar: p.calendar, name: p.name, uid: p.uid, kind: 'deny', by: p.by, denied_by: who(scope), proposed_at: p.at, proposed: p.kind, before: p.before, after: p.after, applied: false });
+  }
+
+  function moveObject({ from, fromName, to, toName, text, uid, scope, undoOf = null }) {
+    const target = store.get(to, toName);
+    if (target) throw fail(409, `${to} already has an event at that address.`);
+    store.put(to, toName, text);
+    store.delete(from, fromName);
+    return log.add({ calendar: from, name: fromName, to, to_name: toName, uid, kind: 'move', by: who(scope), before: text, after: text, ...(undoOf ? { undo_of: undoOf } : {}) });
+  }
+
+  function move(calendar, uid, to, scope) {
+    const writable = calsFor(scope, 'write');
+    if (!writable.includes(calendar) || !writable.includes(to)) throw fail(403, 'Moving needs write on both calendars.');
+    if (calendar === to) throw fail(400, 'It is already on that calendar.');
+    const a = store.calendar(calendar); const b = store.calendar(to);
+    if ((a.kind ?? 'event') !== (b.kind ?? 'event')) throw fail(400, 'Events move between calendars, to-dos between lists.');
+    const obj = store.findUid(calendar, uid);
+    if (!obj) throw fail(404, `No event with that UID on ${calendar}.`);
+    if (store.findUid(to, uid)) throw fail(409, `${to} already has this event (same UID), so it would show twice.`);
+    const toName = store.get(to, obj.name) ? `${randomName()}.ics` : obj.name;
+    return moveObject({ from: calendar, fromName: obj.name, to, toName, text: obj.text, uid, scope });
+  }
+
+  function undo(id, scope, force = false) {
+    const e = log.get(id);
+    if (!e) throw fail(404, 'No such change in the log.');
+    if (e.kind === 'deny') throw fail(400, 'A denied change was never applied, so there is nothing to undo.');
+    const writable = calsFor(scope, 'write');
+    if (e.kind === 'move') {
+      if (!writable.includes(e.calendar) || !writable.includes(e.to)) throw fail(403, 'Undoing a move needs write on both calendars.');
+      const now = store.get(e.to, e.to_name);
+      if (!now) throw fail(409, `The event is no longer on ${e.to}.`);
+      return moveObject({ from: e.to, fromName: e.to_name, to: e.calendar, toName: e.name, text: now.text, uid: e.uid, scope, undoOf: e.id });
+    }
+    if (!writable.includes(e.calendar)) throw fail(403, `This token may not change ${e.calendar}.`);
+    const cur = store.get(e.calendar, e.name)?.text ?? null;
+    if (!force && !same(cur, e.after)) throw fail(409, 'The event changed again after this. Undo the newer change first (or pass force).');
+    if (e.before) {
+      const clash = store.findUid(e.calendar, describe(e.before).uid, e.name);
+      if (clash) throw fail(409, 'Another event with the same UID is on that calendar now.');
+    }
+    setObject(e.calendar, e.name, e.before);
+    return log.add({ calendar: e.calendar, name: e.name, uid: e.uid, kind: 'undo', undid: e.kind, undo_of: e.id, by: who(scope), before: cur, after: e.before });
+  }
+
+  const view = (e, full) => {
+    const { before, after, ...rest } = e;
+    return { ...rest, summary: summaryOf(after) ?? summaryOf(before), start: startOf(after) ?? startOf(before), ...(full ? { before, after } : {}) };
+  };
+
+  /** REST for Home Assistant's approval card. Mount after the gateway's token check (req.scope). */
+  function routes(app, base = '/api/allglance') {
+    const b = `${base}/caldav`;
+    const guard = (fn) => (req, res) => {
+      try {
+        const scope = req.scope ?? null;
+        if (!scope) return res.status(401).json({ error: 'Send a gateway token.' });
+        if (!calsFor(scope, 'write').length) return res.status(403).json({ error: 'Only tokens that may change a calendar can see its approvals and log.' });
+        return res.json(fn(req, scope));
+      } catch (err) {
+        return res.status(err.status ?? 500).json({ error: err.message });
+      }
+    };
+    app.get(`${b}/pending`, guard((req, scope) => {
+      const mine = calsFor(scope, 'write');
+      const list = pending.all().filter((p) => mine.includes(p.calendar)).map((p) => view(p, req.query.full === '1'));
+      return { count: list.length, pending: list };
+    }));
+    app.post(`${b}/pending/:id/approve`, guard((req, scope) => ({ ok: true, change: view(approve(req.params.id, scope), false) })));
+    app.post(`${b}/pending/:id/deny`, guard((req, scope) => ({ ok: true, change: view(deny(req.params.id, scope), false) })));
+    app.get(`${b}/log`, guard((req, scope) => {
+      const mine = calsFor(scope, 'write');
+      const want = req.query.calendar ? String(req.query.calendar).split(',').filter((c) => mine.includes(c)) : mine;
+      const limit = Number.parseInt(req.query.limit, 10) || 20;
+      return { log: log.list({ calendars: want, limit }).map((e) => view(e, req.query.full === '1')) };
+    }));
+    app.post(`${b}/log/:id/undo`, guard((req, scope) => ({ ok: true, change: view(undo(req.params.id, scope, req.query.force === '1' || req.body?.force === true), false) })));
+    app.post(`${b}/events/:calendar/:uid/move`, guard((req, scope) => {
+      const to = String(req.body?.to ?? req.query.to ?? '');
+      if (!to) throw fail(400, 'Send {"to": "<calendar id>"}.');
+      return { ok: true, change: view(move(req.params.calendar, req.params.uid, to, scope), false) };
+    }));
+    return [`${b}/pending`, `${b}/log`];
+  }
+
+  const handler = async function caldav(req, res, next) {
     const url = new URL(req.url ?? '/', 'http://x');
     if (url.pathname !== prefix && !url.pathname.startsWith(prefix + '/')) return next();
     const scope = resolveScope(req);
@@ -465,7 +613,13 @@ export function createCaldavServer({
       return send(res, status, `${err.message}\n`);
     }
   };
+  handler.routes = routes;
+  handler.log = log;
+  handler.pending = pending;
+  return handler;
 }
+
+const randomName = () => `moved-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
 export { CalendarStore, termMatches, components, unfold };
 export default createCaldavServer;
