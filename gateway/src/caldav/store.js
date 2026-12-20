@@ -5,8 +5,8 @@
 //   <dir>/calendars.json   { "calendars": [{ id, name, kind: event|todo, color, description, read: [], write: [] }] }
 //   <dir>/<id>/<name>.ics  one event (or a repeating event with its exceptions)
 //
-// Access terms in read/write: "*" any valid token, "household" any household token,
-// "person" any person token, "owner:<id>" a person token for that roster id, or a token's
+// Access terms in read/write: "*" any valid token except guests, "household" any household
+// token, "person" any person token, "guest" any guest (calendars-only) token, "owner:<id>" a person token for that roster id, or a token's
 // exact name (scripts/tokens.mjs list). The admin token always reads and writes everything.
 // write implies read. propose: the token reads, and its changes wait for approval (changes.js).
 
@@ -27,7 +27,8 @@ export function termMatches(term, scope) {
   const t = String(term ?? '').trim();
   if (!t) return false;
   if (scope.kind === 'admin') return true;
-  if (t === '*') return true;
+  if (t === '*') return scope.kind !== 'guest'; // a guest is let in by name or "guest" only
+  if (t === 'guest') return scope.kind === 'guest';
   if (t === 'household') return scope.kind === 'household';
   if (t === 'person') return scope.kind === 'person';
   if (t.startsWith('owner:')) return scope.kind === 'person' && scope.ids.includes(t.slice(6));

@@ -8,7 +8,7 @@
 //                                  .ics files on the data volume (store.js), fully two-way.
 //
 // Sign in with HTTP Basic: any username, a gateway token as the password (the admin token, or a
-// household or person alg_ token). Which calendars a token sees and may change is set per
+// household, person or guest alg_ token). Which calendars a token sees and may change is set per
 // calendar (scripts/calendars.mjs). Inside dayGLANCE the usual private rules hold (#private).
 //
 // Home Assistant's CalDAV integration (python caldav), DAVx5, Thunderbird and Apple Calendar
@@ -95,7 +95,8 @@ export function createCaldavServer({
   /** Calendars this scope may read, with its rights. */
   function visible(scope) {
     const out = [];
-    if (dayglanceOn()) { const a = access(dayCal(), scope); if (a.read) out.push({ cal: dayCal(), ...a, builtin: true }); }
+    // dayGLANCE is Wizard's own planner: never a guest's, whatever its access terms say.
+    if (dayglanceOn() && scope.kind !== 'guest') { const a = access(dayCal(), scope); if (a.read) out.push({ cal: dayCal(), ...a, builtin: true }); }
     for (const c of store.calendars()) { const a = access(c, scope); if (a.read) out.push({ cal: c, ...a, builtin: false }); }
     return out;
   }

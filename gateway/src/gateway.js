@@ -151,6 +151,7 @@ export class Gateway {
    * @param {object} data
    */
   async createTask(data, scope = ADMIN) {
+    if (scope.kind === 'guest') throw new GatewayError('A calendars-only (guest) token cannot make tasks. Nothing was changed.', 403);
     const target = data.source ? this.#adapters.get(data.source) : this.#adapters.get('vikunja');
     if (!target) throw new GatewayError('No writable task source configured', 503);
     // Repeating series live only in dayGLANCE and need a first day. Checked here so
@@ -192,6 +193,7 @@ export class Gateway {
    *  lastGLANCE and lifeGLANCE data is owned by those apps and is read-only here.
    *  A scoped caller may not change a private task that is not theirs. */
   async updateTask(source, id, patch, scope = ADMIN) {
+    if (scope.kind === 'guest') throw new GatewayError('A calendars-only (guest) token cannot change tasks. Nothing was changed.', 403);
     const target = this.#adapters.get(source);
     if (patch && patch.repeat !== undefined) {
       throw new GatewayError('A task\'s repeat can\'t be changed here: delete the series in dayGLANCE and create it again with repeat. Nothing was changed.', 400);

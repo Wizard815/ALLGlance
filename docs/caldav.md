@@ -47,13 +47,28 @@ Tokens first (`scripts/tokens.mjs`), one per device or person, so each can be cu
 ```bash
 docker exec allglance node scripts/tokens.mjs add-household ha        # Home Assistant
 docker exec allglance node scripts/tokens.mjs add-household kiosk-1   # Anderson Household board
-docker exec allglance node scripts/tokens.mjs add-household kiosk-2   # Anderson Family board
+docker exec allglance node scripts/tokens.mjs add-guest kiosk-2       # Anderson Family board: Family calendars only
+docker exec allglance node scripts/tokens.mjs add-guest family --authentik family   # the family Authentik login
 docker exec allglance node scripts/tokens.mjs add-person <madi's id> madi
 ```
 
+A **guest** token is calendars only. It sees just the `/caldav` calendars and lists that
+name it (or the term `guest`), and their approvals. It gets no tasks, days, chores,
+milestones, Omi, dayGLANCE, MCP tools or Vikunja's `/dav`. Use it for anything that should
+see the Family calendars and nothing of Household's. A household token (like `kiosk-1`)
+also reads Household's shared tasks and days over the REST API.
+
+What goes wrong:
+
+- `*` does not let a guest in. Name the guest, or use `guest`.
+- A guest named on the dayGLANCE calendar still doesn't see it: dayGLANCE is never a guest's.
+- An old household token called `kiosk-2` keeps working until you revoke it. Revoke it
+  first, then add the guest with the same name, so the calendars' access lists still match.
+
 Then the calendars (`scripts/calendars.mjs`). Access terms: a token name, `household`
-(every household token), `person` (every person token), `owner:<id>`, or `*`. Admin always
-reads and writes; write includes read.
+(every household token), `person` (every person token), `guest` (every guest token),
+`owner:<id>`, or `*` (every token except guests). Admin always reads and writes; write
+includes read.
 
 ```bash
 docker exec allglance node scripts/calendars.mjs add household --name "Anderson Household" \

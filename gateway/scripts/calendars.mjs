@@ -14,7 +14,8 @@
 // --kind event (default) is a calendar of events; --kind todo is a to-do list (VTODO), which
 // Home Assistant's CalDAV integration shows as a todo entity and Tasks.org/DAVx5 as a list.
 // Access terms for --read/--write (comma-separated): a token name (scripts/tokens.mjs list),
-// "household" (every household token), "person" (every person token), "owner:<id>", or "*".
+// "household" (every household token), "person" (every person token), "guest" (every guest
+// token), "owner:<id>", or "*" (every token except guests: name a guest to let it in).
 // The admin token always reads and writes. write includes read. propose: the token reads, and
 // what it adds, changes or deletes waits until a token with write approves it
 // (/api/allglance/caldav/pending; HA's approval card). Every change is logged and can be undone. Changes apply at once.
