@@ -1,10 +1,10 @@
 import { describe, it, beforeEach } from 'node:test';
 import { equal, deepEqual, ok, doesNotMatch } from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CalendarStore } from '../src/caldav/store.js';
-import { ChangeNotifier } from '../src/changeNotifier.js';
+import { ChangeNotifier, folderFingerprint } from '../src/changeNotifier.js';
 
 const URL_ = 'http://ha.test/api/webhook/very-secret-id';
 const todo = (uid, text) => `BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:${uid}\r\nSUMMARY:${text}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n`;
@@ -64,5 +64,34 @@ describe('change notifier', () => {
     equal(sent.length, 3);
     ok(logged.length >= 2);
     doesNotMatch(logged.join('\n'), /very-secret-id/);
+  });
+
+  it('probes what is not a file: first read is the baseline, an app that is down is no change', async () => {
+    let plan = ['tacos']; let down = false;
+    const p = new ChangeNotifier({ dir, url: URL_, log: { log() {}, warn() {} }, fetchImpl: async (_u, o) => { sent.push({ body: JSON.parse(o.body) }); return { ok: true }; },
+      probes: [{ id: 'mealie:plan', everyMs: 10000, read: async () => { if (down) throw new Error('down'); return plan; } }] });
+    const settle = async (now) => { await p.tick(now); await new Promise((r) => setImmediate(r)); await p.tick(now + 1); };
+    await settle(0);
+    sent = [];
+    plan = ['pizza'];
+    await settle(5000); // not due yet
+    equal(sent.length, 0);
+    await settle(10000);
+    deepEqual(sent.map((s) => s.body.changed), [['mealie:plan']]);
+    down = true; await settle(20000);
+    down = false; await settle(30000);
+    equal(sent.length, 1);
+    p.mark('mealie:lists');
+    await p.tick(31000);
+    deepEqual(sent[1].body.changed, ['mealie:lists']);
+  });
+
+  it('sees a synced app snapshot change, folders included', () => {
+    const f = mkdtempSync(join(tmpdir(), 'sync-'));
+    const a = folderFingerprint(f);
+    mkdirSync(join(f, 'dayglance'));
+    writeFileSync(join(f, 'dayglance', 'dayglance-sync.json'), '{}');
+    ok(folderFingerprint(f) !== a);
+    equal(folderFingerprint(join(f, 'missing')), '');
   });
 });

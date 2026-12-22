@@ -150,29 +150,19 @@ The gateway watches its calendars and lists and calls a Home Assistant webhook a
 changes, whoever changed it (a phone, an AI, Mealie, an approval). HA then re-reads its CalDAV
 entities, and every open dashboard, phone app and browser gets the new list pushed to it.
 
-1. In HA, add this automation (Settings -> Automations -> Create -> Edit in YAML). Make the id
-   long and random (`openssl rand -hex 24`): it is the only secret.
+It also notices the Mealie meal plan (within 10 seconds), Vikunja tasks (15 seconds) and the
+GLANCE apps' synced files (2 seconds), and sends the same call.
 
-   ```yaml
-   alias: ALLGlance changed, refresh calendars and lists
-   triggers:
-     - trigger: webhook
-       webhook_id: "<long random id>"
-       allowed_methods: [POST]
-       local_only: true
-   actions:
-     - action: homeassistant.update_entity
-       data:
-         entity_id: "{{ integration_entities('caldav') }}"
-   mode: queued
-   max: 10
-   max_exceeded: silent
-   ```
+1. Copy [`examples/home-assistant/live_updates.yaml`](../examples/home-assistant/live_updates.yaml)
+   into HA's `packages/` folder and put a long random id (`openssl rand -hex 24`) in HA's
+   `secrets.yaml` as `allglance_webhook_id`. The id is the only secret. Restart HA (or reload
+   automations and template entities). Template sensors that read a calendar themselves
+   (`calendar.get_events`) need its `house_data_changed` event as an extra trigger.
 
 2. Set `HA_WEBHOOK_URL=http://<ha-ip>:8123/api/webhook/<same id>` for the gateway and restart it.
    The log says `[notify] telling Home Assistant when a calendar or list changes`.
 
-The call names the lists that changed, never what is in them. If HA is down the gateway keeps
+The call names what changed, never what is in it. If HA is down the gateway keeps
 the change and tries again. A second change to a calendar within 10 seconds of the first can
 take those 10 seconds: HA spaces out its own calendar reads. The 15 minute poll stays as a
 backstop.

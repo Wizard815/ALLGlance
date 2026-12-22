@@ -166,18 +166,24 @@ export class GroceryBridge {
     try {
       await this.#lists();
       const state = this.#readState();
+      let total = 0;
       for (const p of this.#pairs) {
         const st = state.pairs[p.calendar] ?? {};
         const { links, changes } = await this.#syncPair(p, st);
         state.pairs[p.calendar] = { list: p.list, links, at: new Date().toISOString() };
+        total += changes;
         if (changes) this.log.log(`[groceries] ${p.calendar} <-> Mealie "${p.name}": ${changes} change(s)`);
       }
       this.#writeState(state);
+      if (total) this.onSynced?.();
     } catch (e) {
       this.log.warn(`[groceries] sync failed: ${e.message}`);
     } finally { this.#busy = false; }
     if (this.#again) await this.runOnce();
   }
+
+  /** Called after a cycle that changed something, on either side. */
+  onSynced = null;
 
   /** Lists that just changed here: send ours to Mealie now rather than at the next cycle. */
   nudge(calendars) {
