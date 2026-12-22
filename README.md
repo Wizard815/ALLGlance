@@ -63,7 +63,7 @@ from one place.
 ## The one MCP / REST surface
 
 **MCP:** `POST /mcp` (Streamable HTTP, stateless: any number of clients, no
-session handshake state to lose). **One endpoint, eleven tools**, kept few on
+session handshake state to lose). **One endpoint, fourteen tools**, kept few on
 purpose so an agent can choose well.
 
 | Tool | Use it for | Source |
@@ -76,6 +76,7 @@ purpose so an agent can choose well.
 | `allglance_whoami` | Which token this is: `admin`, `household` or `person` (see [Access](#access)) | the gateway |
 | `allglance_create_task` | New task: Vikunja (default) or dayGLANCE (scheduled or inbox) | Vikunja / dayGLANCE |
 | `allglance_update_task` | Done / rename / priority / due date / (dayGLANCE) schedule | Vikunja / dayGLANCE |
+| `allglance_list_items` · `allglance_add_item` · `allglance_update_item` | The wall dashboards' to-do lists; `also_on` puts one item on several lists (see [docs/caldav.md](docs/caldav.md)). Only with `/caldav` on | gateway lists |
 | `vikunja_native_find_action` · `_do_action` · `_filter_syntax` | Anything else in Vikunja (labels, buckets, comments, filters). Admin token only | Vikunja |
 | `omi_get_day_review` · `omi_get_daily_summaries` · `omi_get_conversations` · `omi_search_memories` · … | The wearable: what was said, remembered and decided (only with `OMI_URL` set; see `docs/integrations.md`). Admin and the Omi owner's person token only | Omi |
 

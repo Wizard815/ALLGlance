@@ -49,8 +49,75 @@ export function explain(err, source) {
   return err;
 }
 
+const LIST = { type: 'string', description: 'List id or name, from allglance_list_items.' };
+const ALSO_ON = 'Other lists (id or name) this same item is also on. It is one shared item: ticking it off or changing it on any of them changes it on all.';
+
+/** Tools for the gateway's own to-do lists (the family dashboards), only where there are any. */
+function listTools(lists) {
+  const text = (v, name) => { if (v !== undefined && !String(v ?? '').trim()) bad(`${name} is empty.`); };
+  const names = (v) => { if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))) bad('also_on must be a list of list names.'); };
+  return [
+    {
+      name: 'allglance_list_items',
+      description:
+        'Read the to-do lists shown on the wall dashboards (such as Family tasks, Household tasks, groceries): each list with its items, and also_on for an item that is on more than one list. ' +
+        'Start here before changing an item with allglance_update_item. Not for Vikunja or dayGLANCE tasks (allglance_list_tasks).',
+      inputSchema: { type: 'object', properties: {
+        list: { type: 'string', description: 'Only this list (id or name). Leave out for every list.' },
+        status: { type: 'string', enum: ['open', 'done', 'all'], description: 'Default "open".' },
+      } },
+      annotations: READ,
+      handler: async (args = {}) => { check(args, { oneOf: { status: ['open', 'done', 'all'] } }); return json({ lists: lists.read(args) }); },
+    },
+    {
+      name: 'allglance_add_item',
+      description:
+        'Add an item to a wall dashboard to-do list. To put one task on two lists (say Family and Household), name one in list and the other in also_on: it is then a single shared item, done everywhere once anyone ticks it. ' +
+        'Never add it to each list separately. To share an item that already exists use allglance_update_item.',
+      inputSchema: { type: 'object', properties: {
+        list: LIST,
+        title: { type: 'string', description: 'What to do or buy, in the user\'s own words.' },
+        due_date: { type: 'string', description: DATE },
+        notes: { type: 'string', description: 'Extra details. Everyone who sees any of the lists can read them.' },
+        also_on: { type: 'array', items: { type: 'string' }, description: ALSO_ON },
+      }, required: ['list', 'title'] },
+      annotations: WRITE,
+      handler: async ({ list, title, due_date, notes, also_on } = {}) => {
+        if (!String(title ?? '').trim()) bad('title is empty.');
+        check({ due_date }, { days: ['due_date'], write: true }); names(also_on);
+        return json({ added: lists.add({ list, title: String(title).trim(), due_date, notes, also_on }) });
+      },
+    },
+    {
+      name: 'allglance_update_item',
+      description:
+        'Change an item on a wall dashboard to-do list: tick it off or reopen it, rename it, change its due date or notes, or share it with another list through also_on. ' +
+        'also_on is the full set of other lists, so [] takes it off the others and leaves it on this one. A shared item changes on all its lists. It cannot delete an item. New items: allglance_add_item.',
+      inputSchema: { type: 'object', properties: {
+        list: LIST,
+        item: { type: 'string', description: 'The item\'s id or title on that list.' },
+        done: { type: 'boolean', description: 'true = tick it off, false = reopen it.' },
+        title: { type: 'string', description: 'New title.' },
+        due_date: { type: ['string', 'null'], description: `${DATE}, or null to clear it.` },
+        notes: { type: 'string', description: 'New notes; empty clears them.' },
+        also_on: { type: 'array', items: { type: 'string' }, description: ALSO_ON },
+      }, required: ['list', 'item'] },
+      annotations: WRITE,
+      handler: async ({ list, item, done, title, due_date, notes, also_on } = {}) => {
+        if (!String(item ?? '').trim()) bad('item is required: its id or title.');
+        const patch = { done, title, due_date, notes };
+        if ([...Object.values(patch), also_on].every((v) => v === undefined)) bad('Give at least one change: done, title, due_date, notes or also_on.');
+        if (done !== undefined && typeof done !== 'boolean') bad('done must be true or false.');
+        text(title, 'title'); check(patch, { days: ['due_date'], write: true }); names(also_on);
+        return json({ updated: lists.update({ list, item: String(item), ...patch, also_on }) });
+      },
+    },
+  ];
+}
+
 export function buildTools(gw) {
   return [
+    ...(gw.lists ? listTools(gw.lists) : []),
     {
       name: 'allglance_get_day',
       description:

@@ -39,6 +39,8 @@ class GatewayError extends Error {
 
 export class Gateway {
   #adapters = new Map();
+  /** scope -> the to-do lists (caldav/lists.js); set by server.js when CalDAV events are on. */
+  lists = null;
   roster;
 
   constructor() {
@@ -252,6 +254,7 @@ export class Gateway {
     return {
       scope: s,
       roster: this.roster,
+      lists: s.kind === 'guest' ? null : this.lists?.(s) ?? null,
       has: (name) => this.has(name),
       refreshRoster: () => this.refreshRoster(),
       readTasks: (owner) => this.readTasks(owner, s),
