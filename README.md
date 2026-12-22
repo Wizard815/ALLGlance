@@ -63,7 +63,7 @@ from one place.
 ## The one MCP / REST surface
 
 **MCP:** `POST /mcp` (Streamable HTTP, stateless: any number of clients, no
-session handshake state to lose). **One endpoint, fourteen tools**, kept few on
+session handshake state to lose). **One endpoint, seventeen tools**, kept few on
 purpose so an agent can choose well.
 
 | Tool | Use it for | Source |
@@ -71,20 +71,22 @@ purpose so an agent can choose well.
 | `allglance_get_day` | "What's on today / tomorrow?" (blocks in time order, tasks due, overdue count) | dayGLANCE + Vikunja |
 | `allglance_list_tasks` | Filtered task lists (status, source, owner, due range, limit); compact | Vikunja + dayGLANCE |
 | `allglance_list_chores` | Recurring chores, last done, overdue | lastGLANCE |
+| `allglance_tick_chore` · `allglance_edit_chore` | Tick a chore off (or take a wrong tick back), rename it, change how often, notes or whose it is | lastGLANCE's synced file |
 | `allglance_list_milestones` | Life-timeline events, optional date range | lifeGLANCE |
 | `allglance_list_users` | Turn a name into the `owner_id` the other tools take | all |
 | `allglance_whoami` | Which token this is: `admin`, `household` or `person` (see [Access](#access)) | the gateway |
 | `allglance_create_task` | New task: Vikunja (default) or dayGLANCE (scheduled or inbox) | Vikunja / dayGLANCE |
 | `allglance_update_task` | Done / rename / priority / due date / (dayGLANCE) schedule | Vikunja / dayGLANCE |
 | `allglance_list_items` · `allglance_add_item` · `allglance_update_item` | The wall dashboards' to-do lists; `also_on` puts one item on several lists (see [docs/caldav.md](docs/caldav.md)). Only with `/caldav` on | gateway lists |
+| `preview_change` | Says in words what an edit would change, so an agent can ask first | the gateway |
 | `vikunja_native_find_action` · `_do_action` · `_filter_syntax` | Anything else in Vikunja (labels, buckets, comments, filters). Admin token only | Vikunja |
 | `omi_get_day_review` · `omi_get_daily_summaries` · `omi_get_conversations` · `omi_search_memories` · … | The wearable: what was said, remembered and decided (only with `OMI_URL` set; see `docs/integrations.md`). Admin and the Omi owner's person token only | Omi |
 
 Design choices: results are **compact** (no raw app records; `source` + `id` go
 straight into `allglance_update_task`), lists have **filters and a default limit**
 so an agent never pulls everything, and each tool's description says when to use
-it and which sibling to use instead. lastGLANCE and lifeGLANCE are read-only here
-(their apps own that data). The old per-adapter `vikunja_*` tools were removed as
+it and which sibling to use instead. lastGLANCE chores can be ticked and
+edited, not added or deleted; lifeGLANCE is read-only here (its app owns that data). The old per-adapter `vikunja_*` tools were removed as
 duplicates; their REST routes remain. `VIKUNJA_NATIVE_TOOLS=all` exposes all 11 of
 Vikunja's own tools if you want them (default `meta`: the three above).
 

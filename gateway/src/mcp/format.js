@@ -44,7 +44,7 @@ export function compactChore(c) {
     title: c.title,
     category: c.category,
     owner: c.owner_id,
-    last_done: c.last_completed ? c.last_completed.slice(0, 10) : null,
+    last_done: c.last_completed ? localDay(c.last_completed) : null,
     every_days: c.target_cadence_days,
     due: c.due_date,
     overdue: c.overdue,
@@ -68,5 +68,8 @@ export const byDue = (a, b) => {
   if (a.due_date !== b.due_date) return a.due_date < b.due_date ? -1 : 1;
   return (b.priority ?? 0) - (a.priority ?? 0) || String(a.title).localeCompare(String(b.title));
 };
+
+/** The server-local day of a moment (a chore done at 9 PM belongs to that evening, not to UTC's tomorrow). */
+export const localDay = (iso) => new Date(iso).toLocaleDateString('en-CA');
 
 export const today = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, server-local

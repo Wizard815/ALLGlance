@@ -5,9 +5,9 @@
 import { randomUUID } from 'node:crypto';
 import { access } from './store.js';
 import { newTodo, patchTodo, plainTodo } from './ical.js';
+import { low, pickOne } from '../lib/pick.js';
 
 const fail = (message, status = 400) => Object.assign(new Error(`${message} Nothing was changed.`), { status });
-const low = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 /** `write({calendar, name, uid, kind, by, after})` stores and logs one change. */
 export function todoLists({ store, write, scope, by }) {
@@ -23,17 +23,8 @@ export function todoLists({ store, write, scope, by }) {
   }
 
   function item(list, which) {
-    const all = store.list(list.id);
-    const byId = all.find((o) => o.info.uid === which);
-    if (byId) return byId;
-    const t = all.map((o) => ({ o, ...plainTodo(o.text) }));
-    for (const pick of [t.filter((x) => low(x.title) === low(which)), low(which) ? t.filter((x) => low(x.title).includes(low(which))) : []]) {
-      const open = pick.filter((x) => !x.done);
-      const hits = open.length ? open : pick;
-      if (hits.length === 1) return hits[0].o;
-      if (hits.length > 1) throw fail(`Several items on ${label(list)} match "${which}": ${hits.slice(0, 8).map((x) => `${x.title} (id ${x.o.info.uid})`).join('; ')}. Pass the id.`, 409);
-    }
-    throw fail(`Nothing called "${which}" on ${label(list)}.`, 404);
+    const all = store.list(list.id).map((o) => ({ id: o.info.uid, ...plainTodo(o.text), o }));
+    return pickOne(all, which, { where: label(list), prefer: (x) => !x.done, fail }).o;
   }
 
   const view = (list, o) => {
@@ -79,6 +70,14 @@ export function todoLists({ store, write, scope, by }) {
       write({ calendar: c.id, name, uid, kind: 'add', by, after: text });
       shareTo(c, store.get(c.id, name), others.map((x) => x.id))();
       return { list: c.id, item: view(c, store.get(c.id, name)) };
+    },
+
+    /** What an update would change, in words: { title, list, now, share }. Refuses what update would. */
+    preview({ list, item: which, also_on }) {
+      const c = find(list, true);
+      const o = item(c, which);
+      if (also_on !== undefined) shareTo(c, o, also_on);
+      return { list: label(c), now: view(c, o), share: also_on?.map((w) => find(w, true)).filter((x) => x.id !== c.id).map(label) };
     },
 
     update({ list, item: which, also_on, ...patch }) {

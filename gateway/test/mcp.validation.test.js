@@ -66,7 +66,7 @@ describe('writes are checked before they reach an app', () => {
   it('update_task names read-only apps, needs an id and at least one change', async () => {
     const { gw, reached } = gatewayWithWrites();
     const update = tool(gw, 'allglance_update_task').handler;
-    await rejects(update({ source: 'lastglance', id: '1', done: true }), /read-only here/);
+    await rejects(update({ source: 'lastglance', id: '1', done: true }), /allglance_tick_chore/);
     await rejects(update({ source: 'vikunja', done: true }), /id is required/);
     await rejects(update({ source: 'vikunja', id: '1' }), /at least one change/);
     await rejects(update({ source: 'vikunja', id: '1', due_date: 'next week' }), /due_date must be a real date/);

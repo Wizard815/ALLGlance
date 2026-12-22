@@ -32,7 +32,7 @@ export function createAllglanceMcpServer(gateway, opts = {}) {
       instructions:
         'AllGLANCE: the household\'s tasks (Vikunja), day plan (dayGLANCE), chores (lastGLANCE) and life milestones (lifeGLANCE). ' +
         'Start with allglance_get_day for "today", allglance_list_tasks for anything longer. Dates are YYYY-MM-DD; turn words like ' +
-        '"tomorrow" into a date before calling. To change a task, pass the source and id exactly as a list tool returned them.',
+        '"tomorrow" into a date before calling. Before an edit, preview_change says what it would change. To change a task, pass the source and id exactly as a list tool returned them.',
     }
   );
 

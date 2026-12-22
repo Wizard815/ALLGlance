@@ -136,8 +136,17 @@ describe('one to-do on several lists', () => {
     await rejects(call(wizard, 'allglance_add_item', { list: 'family-tasks', title: 'X', due_date: 'tomorrow' }), /due_date must be a real date/);
     await call(wizard, 'allglance_add_item', { list: 'family-tasks', title: 'Call Ann' });
     await call(wizard, 'allglance_add_item', { list: 'family-tasks', title: 'Call Bob' });
-    await rejects(call(wizard, 'allglance_update_item', { list: 'family-tasks', item: 'call', done: true }), /Several items/);
+    await rejects(call(wizard, 'allglance_update_item', { list: 'family-tasks', item: 'call', done: true }), /Several on Family tasks/);
     await rejects(call(wizard, 'allglance_update_item', { list: 'family-tasks', item: 'call ann' }), /at least one change/);
+  });
+
+  it('words an edit before it is made, and has nothing to ask for a tick', async () => {
+    await call(wizard, 'allglance_add_item', { list: 'family-tasks', title: 'Wrap gifts' });
+    const ask = (args) => call(wizard, 'preview_change', { tool: 'allglance_update_item', arguments: { list: 'family-tasks', item: 'wrap', ...args } });
+    deepEqual(await ask({ due_date: '2026-12-24', also_on: ['Household tasks'] }), { what: 'change "Wrap gifts" on Family tasks: due date none to 2026-12-24, also on Household tasks' });
+    deepEqual(await ask({ done: true }), { what: null });
+    match((await ask({ also_on: ['errands'] })).error, /not change it/);
+    equal(store.list('household-tasks').length, 0);
   });
 
   it('a guest token gets no list tools; admin sees every list', async () => {
