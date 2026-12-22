@@ -5,6 +5,7 @@
 // otherwise the Playwright fallback). See DESIGN.md §6-8.
 
 import { startGroceryBridge } from "./groceryBridge.js";
+import { startChangeNotifier } from './changeNotifier.js';
 import express from 'express';
 import config, { enabledAdapters } from './config.js';
 import Gateway from './gateway.js';
@@ -156,7 +157,11 @@ async function main() {
   const { app, keeper } = buildServer();
   keeper?.start();
   // Family/Household groceries <-> Mealie shopping lists, both ways (needs MEALIE_URL + MEALIE_TOKEN).
-  if (config.events.enabled) startGroceryBridge({ dir: config.events.dir, timeZone: process.env.TZ || "UTC" });
+  // Then tell Home Assistant (HA_WEBHOOK_URL) and Mealie about any change as it happens.
+  if (config.events.enabled) {
+    const groceries = startGroceryBridge({ dir: config.events.dir, timeZone: process.env.TZ || "UTC" });
+    startChangeNotifier({ dir: config.events.dir, onChange: groceries && ((ids) => groceries.nudge(ids)) });
+  }
   const { port, host } = config.server;
   app.listen(port, host, () => {
     console.log(`[gateway] AllGLANCE gateway listening on http://${host}:${port}`);

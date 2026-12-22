@@ -141,8 +141,41 @@ Settings -> Devices & services -> Add integration -> **CalDAV**:
 
 Each calendar the token may read becomes a `calendar.<name>` entity (`calendar.anderson_household`,
 `calendar.anderson_family`; HA adds `_2` if the name is taken, for example by an old Local
-Calendar). `calendar.create_event` works on calendars the token may write. HA polls; a change
-from a phone shows in HA within about 15 minutes, or at once after *Reload*.
+Calendar). `calendar.create_event` works on calendars the token may write. On its own HA polls
+every 15 minutes; set up the next part so a change shows within seconds.
+
+### Instant updates
+
+The gateway watches its calendars and lists and calls a Home Assistant webhook as soon as one
+changes, whoever changed it (a phone, an AI, Mealie, an approval). HA then re-reads its CalDAV
+entities, and every open dashboard, phone app and browser gets the new list pushed to it.
+
+1. In HA, add this automation (Settings -> Automations -> Create -> Edit in YAML). Make the id
+   long and random (`openssl rand -hex 24`): it is the only secret.
+
+   ```yaml
+   alias: ALLGlance changed, refresh calendars and lists
+   triggers:
+     - trigger: webhook
+       webhook_id: "<long random id>"
+       allowed_methods: [POST]
+       local_only: true
+   actions:
+     - action: homeassistant.update_entity
+       data:
+         entity_id: "{{ integration_entities('caldav') }}"
+   mode: queued
+   max: 10
+   max_exceeded: silent
+   ```
+
+2. Set `HA_WEBHOOK_URL=http://<ha-ip>:8123/api/webhook/<same id>` for the gateway and restart it.
+   The log says `[notify] telling Home Assistant when a calendar or list changes`.
+
+The call names the lists that changed, never what is in them. If HA is down the gateway keeps
+the change and tries again. A second change to a calendar within 10 seconds of the first can
+take those 10 seconds: HA spaces out its own calendar reads. The 15 minute poll stays as a
+backstop.
 
 The kiosk dashboards point their calendar cards at those entities. A kiosk itself needs no
 token: it shows what HA shows it. The `kiosk-1` and `kiosk-2` tokens are for a kiosk app
@@ -158,6 +191,9 @@ token: it shows what HA shows it. The `kiosk-1` and `kiosk-2` tokens are for a k
 
 ## What goes wrong
 
+- **Changes still take 15 minutes in HA:** HA answers 200 even for a webhook id it doesn't know,
+  so the gateway can't tell. Check the id matches, the automation is on, and its *Traces* show a
+  run. `local_only` also refuses calls that reach HA through a public address.
 - **401 at once:** the password must be a gateway token (`alg_…`, or the admin token), not
   a Vikunja password. With no `GATEWAY_TOKEN` set, only scoped tokens work here.
 - **A calendar is missing:** the token is not on its read list (`calendars.mjs list`).
