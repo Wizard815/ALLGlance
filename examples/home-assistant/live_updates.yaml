@@ -1,0 +1,50 @@
+# Home Assistant package: refresh the moment ALLGlance says something changed.
+# docs/caldav.md, "Instant updates". Needs allglance_webhook_id in secrets.yaml.
+#
+# HA pushes the new state to every open dashboard, phone app and browser by itself.
+automation:
+  - id: allglance_live_updates
+    alias: ALLGlance changed, refresh everything it feeds
+    description: ALLGlance calls this webhook when a calendar, list, task or meal plan changes.
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret allglance_webhook_id
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      # A refresh that fails (Mealie down, say) must not stop the others.
+      - parallel:
+          - action: homeassistant.update_entity
+            continue_on_error: true
+            data:
+              entity_id: "{{ integration_entities('caldav') }}"
+          - if: "{{ integration_entities('mealie') | count > 0 }}"
+            then:
+              - action: homeassistant.update_entity
+                continue_on_error: true
+                data:
+                  entity_id: "{{ integration_entities('mealie') | select('match', '(calendar|todo)[.]') | list }}"
+          - if: "{{ states.sensor | selectattr('entity_id', 'match', 'sensor[.](allglance_|calendar_change)') | list | count > 0 }}"
+            then:
+              - action: homeassistant.update_entity
+                continue_on_error: true
+                data:
+                  entity_id: "{{ states.sensor | map(attribute='entity_id') | select('match', 'sensor[.](allglance_|calendar_change)') | list }}"
+      # Add this event as a trigger to template sensors that call calendar.get_events themselves.
+      - event: house_data_changed
+        event_data:
+          changed: "{{ trigger.json.changed | default([]) }}"
+    mode: queued
+    max: 10
+    max_exceeded: silent
+
+# Changes on every refresh, so custom cards (FAITH's) know to load their data again.
+template:
+  - triggers:
+      - trigger: event
+        event_type: house_data_changed
+    sensor:
+      - name: House data changed
+        unique_id: house_data_changed
+        device_class: timestamp
+        state: "{{ now().isoformat() }}"

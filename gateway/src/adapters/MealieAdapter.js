@@ -30,19 +30,31 @@ export class MealieAdapter extends BaseAdapter {
     try { await this.mealsFor(new Date().toISOString().slice(0, 10)); return true; } catch { return false; }
   }
 
-  async #get(path, date) {
-    const q = new URLSearchParams({ start_date: date, end_date: date, page: '1', perPage: '-1' });
+  async #get(path, date, end = date) {
+    const q = new URLSearchParams({ start_date: date, end_date: end, page: '1', perPage: '-1' });
     return fetchJson(`${this.#url}${path}?${q}`, { headers: { Authorization: `Bearer ${this.#token}`, Accept: 'application/json' }, timeoutMs: 10000 });
+  }
+
+  async #plan(from, to = from) {
+    try { return await this.#get(this.#path, from, to); }
+    catch (e) {
+      if (this.#path === '/api/groups/mealplans' || !/-> 404/.test(e.message)) throw e;
+      this.#path = '/api/groups/mealplans';
+      return this.#get(this.#path, from, to);
+    }
+  }
+
+  /** The plan for a run of days, just enough to tell when it changes (changeNotifier.js). */
+  async planBetween(from, to) {
+    const out = await this.#plan(from, to);
+    return (Array.isArray(out) ? out : out?.items ?? [])
+      .map((m) => [m.id, m.date, m.entryType ?? m.entry_type, m.recipe?.name ?? m.title, m.text ?? null])
+      .sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   }
 
   /** That day's meals: [{ type: 'dinner', title, recipe? }], breakfast to snack. Throws when Mealie can't be reached. */
   async mealsFor(date) {
-    let out;
-    try { out = await this.#get(this.#path, date); }
-    catch (e) {
-      if (this.#path !== '/api/groups/mealplans' && /-> 404/.test(e.message)) { this.#path = '/api/groups/mealplans'; out = await this.#get(this.#path, date); }
-      else throw e;
-    }
+    const out = await this.#plan(date);
     const items = Array.isArray(out) ? out : out?.items ?? [];
     return items
       .filter((m) => String(m.date ?? '').slice(0, 10) === date)
