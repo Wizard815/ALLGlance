@@ -180,6 +180,9 @@ export class VikunjaAdapter extends BaseAdapter {
             // vikunja serializes an unset date as year 0001.
             due_date: t.due_date && !t.due_date.startsWith('0001') ? t.due_date : null,
             project_id: project.id,
+            // The list's name, so a reader can pick one list by name (Studio's
+            // shopping-list widget); it lands in the task's `extra`.
+            project_title: project.title ?? null,
           }, ownerId)
         );
       }
