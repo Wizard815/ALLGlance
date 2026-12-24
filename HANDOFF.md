@@ -9,12 +9,11 @@ ALLGlance is the house's centre for calendars, to-dos, groceries and chores.
 - Handoff share: `threads/ha-instant-updates.md`, `threads/rewards-and-money.md`.
 
 ## Where things stand
-- PR 6 (`claude/project-thread-gq5err`): tells Home Assistant at once when something changes. **It runs live but isn't merged.** Pairs with F.A.I.T.H PR 18.
-- PR 7 (on top of PR 6): one to-do on several lists, chores that can be ticked and edited. Part of the rewards work; the merged copy is branch `rewards`, which stays out of main.
+- PR 6 is merged and live: it tells Home Assistant at once when something changes.
+- PR 7: one to-do on several lists, chores that can be ticked and edited. Part of the rewards work; the merged copy is branch `rewards`, which stays out of main.
 
 ## Next steps
-- Merge PR 6 when Wizard says yes, together with F.A.I.T.H PR 18.
-- Until then, build live from PR 6's branch, not from `main`.
+- Nothing is waiting on `main`. PR 7 waits for the rewards go-live.
 
 ## Build and check
 - `npm ci && npm test` in the part you change (see its `package.json`).
