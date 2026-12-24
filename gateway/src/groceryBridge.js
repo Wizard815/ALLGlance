@@ -48,7 +48,7 @@ export function todoText({ uid, text, done }) {
 const mealieText = (it) => norm((!it.isFood && it.note) || it.display || it.note || it.food?.name || '');
 
 export class GroceryBridge {
-  #url; #token; #store; #stateFile; #pairs; #timer = null; #busy = false; log;
+  #url; #token; #store; #stateFile; #pairs; #timer = null; #busy = false; #again = false; log;
 
   constructor({ url, token, dir, stateFile = '/data/grocery-bridge.json', pairs = DEFAULT_PAIRS, timeZone = 'UTC', log = console } = {}) {
     this.#url = String(url).replace(/\/+$/, '');
@@ -160,26 +160,41 @@ export class GroceryBridge {
   }
 
   async runOnce() {
-    if (this.#busy) return;
+    if (this.#busy) { this.#again = true; return; }
+    this.#again = false;
     this.#busy = true;
     try {
       await this.#lists();
       const state = this.#readState();
+      let total = 0;
       for (const p of this.#pairs) {
         const st = state.pairs[p.calendar] ?? {};
         const { links, changes } = await this.#syncPair(p, st);
         state.pairs[p.calendar] = { list: p.list, links, at: new Date().toISOString() };
+        total += changes;
         if (changes) this.log.log(`[groceries] ${p.calendar} <-> Mealie "${p.name}": ${changes} change(s)`);
       }
       this.#writeState(state);
+      if (total) this.onSynced?.();
     } catch (e) {
       this.log.warn(`[groceries] sync failed: ${e.message}`);
     } finally { this.#busy = false; }
+    if (this.#again) await this.runOnce();
   }
 
-  start(everyMs = 20000) {
+  /** Called after a cycle that changed something, on either side. */
+  onSynced = null;
+
+  /** Lists that just changed here: send ours to Mealie now rather than at the next cycle. */
+  nudge(calendars) {
+    if (calendars.some((id) => this.#pairs.some((p) => p.calendar === id))) return this.runOnce();
+    return undefined;
+  }
+
+  start(everyMs = 5000) {
     this.runOnce();
-    this.#timer = setInterval(() => this.runOnce(), everyMs);
+    // Skip a beat rather than queue one when a cycle runs long: only a real change asks for a rerun.
+    this.#timer = setInterval(() => { if (!this.#busy) this.runOnce(); }, everyMs);
     this.#timer.unref?.();
     return this;
   }
@@ -192,6 +207,7 @@ export function startGroceryBridge({ dir, timeZone } = {}) {
   if (!url || !token || cfg === 'off') return null;
   let pairs = DEFAULT_PAIRS;
   if (cfg.trim().startsWith('[')) pairs = JSON.parse(cfg);
-  console.log(`[groceries] syncing ${pairs.map((p) => p.calendar).join(', ')} with Mealie every 20s`);
-  return new GroceryBridge({ url, token, dir, timeZone, pairs: pairs.map((p) => ({ ...p })) }).start(Number(process.env.GROCERY_BRIDGE_MS) || 20000);
+  const everyMs = Number(process.env.GROCERY_BRIDGE_MS) || 5000;
+  console.log(`[groceries] syncing ${pairs.map((p) => p.calendar).join(', ')} with Mealie every ${everyMs / 1000}s`);
+  return new GroceryBridge({ url, token, dir, timeZone, pairs: pairs.map((p) => ({ ...p })) }).start(everyMs);
 }

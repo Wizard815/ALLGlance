@@ -4,6 +4,7 @@
 //
 //   <dir>/calendars.json   { "calendars": [{ id, name, kind: event|todo, color, description, read: [], write: [] }] }
 //   <dir>/<id>/<name>.ics  one event (or a repeating event with its exceptions)
+//   <dir>/links.json       to-dos that are on more than one list (links.js)
 //
 // Access terms in read/write: "*" any valid token except guests, "household" any household
 // token, "person" any person token, "guest" any guest (calendars-only) token, "owner:<id>" a person token for that roster id, or a token's
@@ -14,6 +15,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, unlinkSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe } from './ical.js';
+import { Links } from './links.js';
 
 export const CAL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 export const OBJECT_RE = /^[A-Za-z0-9@_~+=-][A-Za-z0-9@._~+=-]{0,199}$/;
@@ -58,6 +60,7 @@ export class CalendarStore {
   constructor(dir, { timeZone = 'UTC' } = {}) {
     this.#dir = dir;
     this.#zone = timeZone;
+    this.links = new Links(dir);
   }
 
   get dir() { return this.#dir; }
@@ -155,7 +158,10 @@ export class CalendarStore {
     return { name, ...value };
   }
 
-  /** Store an object. Returns { created, etag }. The caller checks preconditions. */
+  /**
+   * Store an object, and the same text in its linked copies on other lists. Returns
+   * { created, etag, mirrored: [{ calendar, name, before, after }] }. The caller checks preconditions.
+   */
   put(id, name, text) {
     if (!OBJECT_RE.test(name)) throw new Error('bad object name');
     mkdirSync(this.#folder(id), { recursive: true });
@@ -163,12 +169,26 @@ export class CalendarStore {
     let created = true;
     try { statSync(file); created = false; } catch { /* new */ }
     atomicWrite(file, text, 0o644);
-    return { created, etag: this.get(id, name).etag };
+    return { created, etag: this.get(id, name).etag, mirrored: this.#mirror(id, name, text) };
+  }
+
+  #mirror(id, name, text) {
+    const out = [];
+    for (const p of this.links.others(id, name)) {
+      const cur = this.get(p.calendar, p.name);
+      if (!cur) { this.links.drop(p.calendar, p.name); continue; } // that list lost its copy
+      if (cur.text === text) continue;
+      atomicWrite(join(this.#folder(p.calendar), p.name), text, 0o644);
+      out.push({ calendar: p.calendar, name: p.name, before: cur.text, after: text });
+    }
+    return out;
   }
 
   delete(id, name) {
     if (!OBJECT_RE.test(name)) return false;
-    try { unlinkSync(join(this.#folder(id), name)); return true; } catch { return false; }
+    try { unlinkSync(join(this.#folder(id), name)); } catch { return false; }
+    this.links.drop(id, name); // only this list loses it
+    return true;
   }
 
   /** The object in this calendar holding `uid`, other than `except`. */

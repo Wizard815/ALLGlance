@@ -21,6 +21,7 @@ import { CalendarStore, HrefMap, access, termMatches, OBJECT_RE, MAX_OBJECT } fr
 import { describe, overlaps, parseUtc, refusal, plainEvent, repeatFromRrule, components, unfold, propsMatch } from './ical.js';
 import { blockObject } from '../ics.js';
 import { ChangeLog, Pending } from './changes.js';
+import { todoLists } from './lists.js';
 
 export const DAYGLANCE_ID = 'dayglance';
 const DAY_MS = 86400000;
@@ -416,8 +417,7 @@ export function createCaldavServer({
       pending.add({ calendar: entry.cal.id, name: r.name, uid: info.uid, kind, by: who(scope), before: existing?.text ?? null, after: text, base_etag: existing?.etag ?? null });
       return send(res, existing ? 204 : 201, '', undefined, { 'x-allglance-pending': 'waiting for approval' });
     }
-    const { created, etag } = store.put(entry.cal.id, r.name, text);
-    log.add({ calendar: entry.cal.id, name: r.name, uid: info.uid, kind, by: who(scope), before: existing?.text ?? null, after: text });
+    const { created, etag } = write({ calendar: entry.cal.id, name: r.name, uid: info.uid, kind, by: who(scope), after: text });
     return send(res, created ? 201 : 204, '', undefined, { etag });
   }
 
@@ -434,8 +434,7 @@ export function createCaldavServer({
       pending.add({ calendar: entry.cal.id, name: r.name, uid: obj.info.uid, kind: 'delete', by: who(scope), before: obj.text, after: null, base_etag: obj.etag });
       return send(res, 204, '', undefined, { 'x-allglance-pending': 'waiting for approval' });
     }
-    store.delete(entry.cal.id, r.name);
-    log.add({ calendar: entry.cal.id, name: r.name, uid: obj.info.uid, kind: 'delete', by: who(scope), before: obj.text, after: null });
+    write({ calendar: entry.cal.id, name: r.name, uid: obj.info.uid, kind: 'delete', by: who(scope), after: null });
     return send(res, 204, '');
   }
 
@@ -457,9 +456,16 @@ export function createCaldavServer({
   const calsFor = (scope, right) => store.calendars().filter((c) => access(c, scope)[right]).map((c) => c.id);
   const fail = (status, message) => Object.assign(new Error(message), { status });
 
-  /** Make (calendar, name) hold `text` (null: remove it). */
-  function setObject(calendar, name, text) {
-    if (text == null) store.delete(calendar, name); else store.put(calendar, name, text);
+  /**
+   * Make (calendar, name) hold `after` (null: remove it) and log it. A linked copy on another
+   * list changes with it, and gets its own log entry there, so that list can undo it too.
+   */
+  function write({ calendar, name, after, ...entry }) {
+    const before = store.get(calendar, name)?.text ?? null;
+    const done = after == null ? { deleted: store.delete(calendar, name) } : store.put(calendar, name, after);
+    const change = log.add({ calendar, name, ...entry, before, after: after ?? null });
+    for (const m of done.mirrored ?? []) log.add({ calendar: m.calendar, name: m.name, uid: entry.uid, kind: 'edit', by: entry.by, linked: true, before: m.before, after: m.after });
+    return { ...done, change };
   }
 
   function approve(id, scope) {
@@ -472,9 +478,8 @@ export function createCaldavServer({
       const clash = store.findUid(p.calendar, describe(p.after).uid, p.name);
       if (clash) throw fail(409, 'Another event with the same UID is in that calendar now.');
     }
-    setObject(p.calendar, p.name, p.after);
     pending.remove(id);
-    return log.add({ calendar: p.calendar, name: p.name, uid: p.uid, kind: p.kind, by: p.by, approved_by: who(scope), proposed_at: p.at, before: p.before, after: p.after });
+    return write({ calendar: p.calendar, name: p.name, uid: p.uid, kind: p.kind, by: p.by, approved_by: who(scope), proposed_at: p.at, after: p.after }).change;
   }
 
   function deny(id, scope) {
@@ -489,6 +494,7 @@ export function createCaldavServer({
     const target = store.get(to, toName);
     if (target) throw fail(409, `${to} already has an event at that address.`);
     store.put(to, toName, text);
+    store.links.rename(from, fromName, to, toName); // before the delete, which would untie it
     store.delete(from, fromName);
     return log.add({ calendar: from, name: fromName, to, to_name: toName, uid, kind: 'move', by: who(scope), before: text, after: text, ...(undoOf ? { undo_of: undoOf } : {}) });
   }
@@ -524,8 +530,7 @@ export function createCaldavServer({
       const clash = store.findUid(e.calendar, describe(e.before).uid, e.name);
       if (clash) throw fail(409, 'Another event with the same UID is on that calendar now.');
     }
-    setObject(e.calendar, e.name, e.before);
-    return log.add({ calendar: e.calendar, name: e.name, uid: e.uid, kind: 'undo', undid: e.kind, undo_of: e.id, by: who(scope), before: cur, after: e.before });
+    return write({ calendar: e.calendar, name: e.name, uid: e.uid, kind: 'undo', undid: e.kind, undo_of: e.id, by: who(scope), after: e.before }).change;
   }
 
   const view = (e, full) => {
@@ -615,6 +620,8 @@ export function createCaldavServer({
     }
   };
   handler.routes = routes;
+  /** The to-do lists as one caller sees them (the MCP list tools). */
+  handler.lists = (scope) => todoLists({ store, write, scope, by: who(scope) });
   handler.log = log;
   handler.pending = pending;
   return handler;

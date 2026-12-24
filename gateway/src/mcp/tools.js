@@ -3,18 +3,22 @@
 //
 //   read   allglance_get_day · allglance_list_tasks · allglance_list_chores ·
 //          allglance_list_milestones · allglance_list_users · allglance_whoami
-//   write  allglance_create_task · allglance_update_task
+//   write  allglance_create_task · allglance_update_task · allglance_tick_chore ·
+//          allglance_edit_chore
 //   plus   vikunja_native_find_action / do_action / filter_syntax (Vikunja's own
 //          discovery tools, for anything the above cannot do)
 //
 // Writes go to where the task lives: Vikunja (shared household tasks) or
-// dayGLANCE (the personal day plan, through its MCP). lastGLANCE and lifeGLANCE
-// are read-only here: their apps own that data.
+// dayGLANCE (the personal day plan, through its MCP). lastGLANCE chores are ticked and
+// edited in its synced file, the way another device would. lifeGLANCE is read-only here.
+//
+// Ticking something off is easy to take back; an edit is not. `preview_change` says in
+// words what an edit would do, so an agent can ask first (and null for a tick).
 //
 // `gw` is the gateway as one caller sees it (Gateway.as(scope)): what a household or
 // person token may not see never reaches these handlers.
 
-import { compactTask, compactBlock, compactChore, compactMilestone, byDue, today } from './format.js';
+import { compactTask, compactBlock, compactChore, compactMilestone, byDue, today, localDay } from './format.js';
 
 const json = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 const DATE = 'YYYY-MM-DD';
@@ -49,8 +53,169 @@ export function explain(err, source) {
   return err;
 }
 
-export function buildTools(gw) {
+const LIST = { type: 'string', description: 'List id or name, from allglance_list_items.' };
+const ALSO_ON = 'Other lists (id or name) this same item is also on. It is one shared item: ticking it off or changing it on any of them changes it on all.';
+
+/** Tools for the gateway's own to-do lists (the family dashboards), only where there are any. */
+function listTools(lists) {
+  const text = (v, name) => { if (v !== undefined && !String(v ?? '').trim()) bad(`${name} is empty.`); };
+  const names = (v) => { if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== 'string'))) bad('also_on must be a list of list names.'); };
   return [
+    {
+      name: 'allglance_list_items',
+      description:
+        'Read the to-do lists shown on the wall dashboards (such as Family tasks, Household tasks, groceries): each list with its items, and also_on for an item that is on more than one list. ' +
+        'Start here before changing an item with allglance_update_item. Not for Vikunja or dayGLANCE tasks (allglance_list_tasks).',
+      inputSchema: { type: 'object', properties: {
+        list: { type: 'string', description: 'Only this list (id or name). Leave out for every list.' },
+        status: { type: 'string', enum: ['open', 'done', 'all'], description: 'Default "open".' },
+      } },
+      annotations: READ,
+      handler: async (args = {}) => { check(args, { oneOf: { status: ['open', 'done', 'all'] } }); return json({ lists: lists.read(args) }); },
+    },
+    {
+      name: 'allglance_add_item',
+      description:
+        'Add an item to a wall dashboard to-do list. To put one task on two lists (say Family and Household), name one in list and the other in also_on: it is then a single shared item, done everywhere once anyone ticks it. ' +
+        'Never add it to each list separately. To share an item that already exists use allglance_update_item.',
+      inputSchema: { type: 'object', properties: {
+        list: LIST,
+        title: { type: 'string', description: 'What to do or buy, in the user\'s own words.' },
+        due_date: { type: 'string', description: DATE },
+        notes: { type: 'string', description: 'Extra details. Everyone who sees any of the lists can read them.' },
+        also_on: { type: 'array', items: { type: 'string' }, description: ALSO_ON },
+      }, required: ['list', 'title'] },
+      annotations: WRITE,
+      handler: async ({ list, title, due_date, notes, also_on } = {}) => {
+        if (!String(title ?? '').trim()) bad('title is empty.');
+        check({ due_date }, { days: ['due_date'], write: true }); names(also_on);
+        return json({ added: lists.add({ list, title: String(title).trim(), due_date, notes, also_on }) });
+      },
+    },
+    {
+      name: 'allglance_update_item',
+      description:
+        'Change an item on a wall dashboard to-do list: tick it off or reopen it, rename it, change its due date or notes, or share it with another list through also_on. ' +
+        'also_on is the full set of other lists, so [] takes it off the others and leaves it on this one. A shared item changes on all its lists. It cannot delete an item. New items: allglance_add_item.',
+      inputSchema: { type: 'object', properties: {
+        list: LIST,
+        item: { type: 'string', description: 'The item\'s id or title on that list.' },
+        done: { type: 'boolean', description: 'true = tick it off, false = reopen it.' },
+        title: { type: 'string', description: 'New title.' },
+        due_date: { type: ['string', 'null'], description: `${DATE}, or null to clear it.` },
+        notes: { type: 'string', description: 'New notes; empty clears them.' },
+        also_on: { type: 'array', items: { type: 'string' }, description: ALSO_ON },
+      }, required: ['list', 'item'] },
+      annotations: WRITE,
+      preview: ({ list, item, done, title, due_date, notes, also_on } = {}) => {
+        if ([title, due_date, notes, also_on].every((v) => v === undefined)) return null;
+        const p = lists.preview({ list, item: String(item ?? ''), also_on });
+        return changes(`"${p.now.title}" on ${p.list}`, p.now, { title, due_date, notes, done }, also_on && (p.share.length ? `also on ${p.share.join(', ')}` : `only on ${p.list}`));
+      },
+      handler: async ({ list, item, done, title, due_date, notes, also_on } = {}) => {
+        if (!String(item ?? '').trim()) bad('item is required: its id or title.');
+        const patch = { done, title, due_date, notes };
+        if ([...Object.values(patch), also_on].every((v) => v === undefined)) bad('Give at least one change: done, title, due_date, notes or also_on.');
+        if (done !== undefined && typeof done !== 'boolean') bad('done must be true or false.');
+        text(title, 'title'); check(patch, { days: ['due_date'], write: true }); names(also_on);
+        return json({ updated: lists.update({ list, item: String(item), ...patch, also_on }) });
+      },
+    },
+  ];
+}
+
+const LABELS = { title: 'name', due_date: 'due date', every_days: 'every (days)', done: 'ticked off' };
+const say = (v) => (v === true ? 'yes' : v === false ? 'no' : v === null || v === undefined || v === '' ? 'none' : typeof v === 'string' && !/^\d{4}-\d\d-\d\d/.test(v) ? `"${v.length > 80 ? `${v.slice(0, 79)}…` : v}"` : String(v));
+/** `change <what>: name "Old" to "New", due date none to 2026-12-24`. */
+function changes(what, now, patch, extra) {
+  const parts = Object.entries(patch).filter(([k, v]) => v !== undefined && say(v) !== say(now[k])).map(([k, v]) => `${LABELS[k] ?? k.replace(/_/g, ' ')} ${say(now[k])} to ${say(v)}`);
+  if (extra) parts.push(extra);
+  return `change ${what}: ${parts.join(', ') || 'nothing (it is like that already)'}`;
+}
+
+function choreTools(gw) {
+  const CHORE = { type: 'string', description: 'The chore\'s id or name, from allglance_list_chores.' };
+  const need = (chore) => { if (!String(chore ?? '').trim()) bad('chore is required: its id or name.'); };
+  const fields = ({ title, every_days, notes, owner } = {}) => {
+    const patch = { title, every_days, notes, owner };
+    if (Object.values(patch).every((v) => v === undefined)) bad('Give at least one change: title, every_days, notes or owner.');
+    if (title !== undefined && (!String(title ?? '').trim() || String(title).length > 500)) bad('title must be 1 to 500 characters.');
+    if (every_days !== undefined && every_days !== null && (!Number.isInteger(every_days) || every_days < 1 || every_days > 36500)) bad('every_days must be a whole number of days, 1 or more, or null for no schedule.');
+    return { ...patch, title: title === undefined ? undefined : String(title).trim() };
+  };
+  return [
+    {
+      name: 'allglance_tick_chore',
+      description:
+        'Tick a recurring household chore off as done (default today), or take back a tick made by mistake with done false. ' +
+        'Afterwards tell the person which chore you ticked, so they can say if it was the wrong one. ' +
+        'Only for chores from allglance_list_chores; list items use allglance_update_item and tasks use allglance_update_task.',
+      inputSchema: { type: 'object', properties: {
+        chore: CHORE,
+        done: { type: 'boolean', description: 'true (default) = done, false = take the newest tick back (from the last two days).' },
+        done_by: { type: 'string', description: 'Who did it: a name or id. Leave out if it is the person asking, or unknown.' },
+        date: { type: 'string', description: `The day it was done, ${DATE}. Default today.` },
+        note: { type: 'string', description: 'A short note to keep with it.' },
+      }, required: ['chore'] },
+      annotations: WRITE,
+      handler: async ({ chore, done = true, done_by, date, note } = {}) => {
+        need(chore); check({ date }, { days: ['date'], write: true });
+        if (typeof done !== 'boolean') bad('done must be true or false.');
+        const { at, removed_at, last_completed, ...r } = await gw.tickChore(String(chore), { done, by: done_by, date, note });
+        return json(done
+          ? { [r.already ? 'already_ticked' : 'ticked']: { ...r, on: localDay(at) } }
+          : { unticked: { ...r, was_on: localDay(removed_at), last_done: last_completed ? localDay(last_completed) : null } });
+      },
+    },
+    {
+      name: 'allglance_edit_chore',
+      description:
+        'Edit a recurring household chore: rename it, change how often it is due, its notes, or whose chore it is. Only the fields you pass change. ' +
+        'Ask the person before editing (preview_change words the question). It does not tick a chore off (allglance_tick_chore) and cannot add or delete chores.',
+      inputSchema: { type: 'object', properties: {
+        chore: CHORE,
+        title: { type: 'string', description: 'New name.' },
+        every_days: { type: ['integer', 'null'], description: 'Due again this many days after it was last done; null for no schedule.' },
+        notes: { type: 'string', description: 'New notes; empty clears them.' },
+        owner: { type: 'string', description: 'Whose chore it is: a name or id. Empty for nobody in particular.' },
+      }, required: ['chore'] },
+      annotations: WRITE,
+      preview: async ({ chore, ...rest } = {}) => {
+        need(chore); const p = fields(rest);
+        const now = await gw.previewChore(String(chore), { owner: p.owner });
+        return changes(`the chore "${now.title}"`, now, { ...p, owner: p.owner === undefined ? undefined : now.new_owner });
+      },
+      handler: async ({ chore, ...rest } = {}) => { need(chore); return json({ edited: await gw.editChore(String(chore), fields(rest)) }); },
+    },
+  ];
+}
+
+const previewTool = (tools) => ({
+  name: 'preview_change',
+  description:
+    'Say in words what an edit would change, without changing anything: use it to ask the person before editing. ' +
+    'Give the tool and the arguments you would call it with. "what" is null when there is nothing to ask first (adding, or ticking off).',
+  inputSchema: { type: 'object', properties: {
+    tool: { type: 'string', description: 'The tool you would call, such as allglance_edit_chore.' },
+    arguments: { type: 'object', description: 'The arguments you would give it.' },
+  }, required: ['tool'] },
+  annotations: READ,
+  handler: async ({ tool, arguments: args = {} } = {}) => {
+    const t = tools.find((x) => x.name === tool);
+    if (!t) return json({ error: `No tool "${tool}".` });
+    try { return json({ what: (await t.preview?.(args ?? {})) ?? null }); } catch (err) { return json({ error: err.message }); }
+  },
+});
+
+export function buildTools(gw) {
+  const tools = staticTools(gw);
+  return [...tools, previewTool(tools)];
+}
+
+function staticTools(gw) {
+  return [
+    ...(gw.lists ? listTools(gw.lists) : []),
+    ...choreTools(gw),
     {
       name: 'allglance_get_day',
       description:
@@ -204,7 +369,7 @@ export function buildTools(gw) {
       inputSchema: {
         type: 'object',
         properties: {
-          source: { type: 'string', enum: ['vikunja', 'dayglance'], description: 'Where the task lives, exactly as listed next to its id. lastGLANCE and lifeGLANCE are read-only here.' },
+          source: { type: 'string', enum: ['vikunja', 'dayglance'], description: 'Where the task lives, exactly as listed next to its id. Chores use allglance_tick_chore and allglance_edit_chore.' },
           id: { type: 'string', description: 'The task id exactly as listed.' },
           done: { type: 'boolean', description: 'true = complete it, false = reopen it.' },
           title: { type: 'string', description: 'New title.' },
@@ -217,9 +382,17 @@ export function buildTools(gw) {
         required: ['source', 'id'],
       },
       annotations: WRITE,
+      preview: async ({ source, id, done, title, priority, due_date, start, duration_minutes, notes } = {}) => {
+        const patch = { title, priority, due_date, start, duration_minutes, notes };
+        if (Object.values(patch).every((v) => v === undefined)) return null;
+        const t = ((await gw.readTasks(null))[source] ?? []).find((x) => String(x.id) === String(id));
+        if (!t) bad(`Could not find ${source} task ${id}.`);
+        const now = compactTask(t);
+        return changes(`the task "${now.title}"`, { ...now, priority: now.priority ?? 0, due_date: now.due }, { ...patch, done });
+      },
       handler: async ({ source, id, ...patch } = {}) => {
         if (!['vikunja', 'dayglance'].includes(source)) {
-          bad(`source must be vikunja or dayglance, got "${source}".${['lastglance', 'lifeglance'].includes(source) ? ` ${source} data is read-only here; change it in that app.` : ''}`);
+          bad(`source must be vikunja or dayglance, got "${source}".${source === 'lastglance' ? ' Chores use allglance_tick_chore or allglance_edit_chore.' : source === 'lifeglance' ? ' lifeglance data is read-only here; change it in that app.' : ''}`);
         }
         if (!String(id ?? '').trim()) bad('id is required: take it from allglance_list_tasks or allglance_get_day.');
         check(patch, { days: ['due_date'], start: true, priority: true, write: true });

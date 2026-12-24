@@ -85,6 +85,25 @@ docker exec allglance node scripts/calendars.mjs list
 A list's kind is fixed once it holds items. Changes apply at once. `allow <id> read|write <term>` and `deny <id> <term>` change one
 entry. `remove <id>` takes the calendar away and moves its events aside (never deletes).
 
+### One to-do on two lists
+
+A to-do can be on several lists at once, such as Family tasks and Household tasks. It is one
+item: tick it off, rename it or change its date on either list and the other follows at once.
+Ask FAITH, or any MCP client: "put Shovel the drive on Family and Household", "also show the
+gift wrapping on Household", "take it off Household again".
+
+- **Only that item is shared.** The Family screen sees it on its own list. It is not told
+  there is a Household copy, and sees nothing else from that list.
+- The title, date and **notes** show on every list the item is on. Keep private notes off it.
+- Sharing needs **write** on both lists. After that, anyone who may change one list changes
+  the item on both.
+- Deleting it on one list only takes it off that list. The other copy stays and stops
+  following, also if you undo the delete. Share it again if you want it back.
+- The MCP tools are `allglance_list_items`, `allglance_add_item` and `allglance_update_item`
+  (`also_on` names the other lists). A guest token has no tools.
+- The ties are in `links.json` in `ALLGLANCE_CALDAV_DIR`. An older gateway ignores the file:
+  the copies stay, but no longer follow each other.
+
 ### Approvals, the change log and undo
 
 Give a token `propose` instead of `write` and its changes wait for a Yes:
@@ -141,8 +160,31 @@ Settings -> Devices & services -> Add integration -> **CalDAV**:
 
 Each calendar the token may read becomes a `calendar.<name>` entity (`calendar.anderson_household`,
 `calendar.anderson_family`; HA adds `_2` if the name is taken, for example by an old Local
-Calendar). `calendar.create_event` works on calendars the token may write. HA polls; a change
-from a phone shows in HA within about 15 minutes, or at once after *Reload*.
+Calendar). `calendar.create_event` works on calendars the token may write. On its own HA polls
+every 15 minutes; set up the next part so a change shows within seconds.
+
+### Instant updates
+
+The gateway watches its calendars and lists and calls a Home Assistant webhook as soon as one
+changes, whoever changed it (a phone, an AI, Mealie, an approval). HA then re-reads its CalDAV
+entities, and every open dashboard, phone app and browser gets the new list pushed to it.
+
+It also notices the Mealie meal plan (within 10 seconds), Vikunja tasks (15 seconds) and the
+GLANCE apps' synced files (2 seconds), and sends the same call.
+
+1. Copy [`examples/home-assistant/live_updates.yaml`](../examples/home-assistant/live_updates.yaml)
+   into HA's `packages/` folder and put a long random id (`openssl rand -hex 24`) in HA's
+   `secrets.yaml` as `allglance_webhook_id`. The id is the only secret. Restart HA (or reload
+   automations and template entities). Template sensors that read a calendar themselves
+   (`calendar.get_events`) need its `house_data_changed` event as an extra trigger.
+
+2. Set `HA_WEBHOOK_URL=http://<ha-ip>:8123/api/webhook/<same id>` for the gateway and restart it.
+   The log says `[notify] telling Home Assistant when a calendar or list changes`.
+
+The call names what changed, never what is in it. If HA is down the gateway keeps
+the change and tries again. A second change to a calendar within 10 seconds of the first can
+take those 10 seconds: HA spaces out its own calendar reads. The 15 minute poll stays as a
+backstop.
 
 The kiosk dashboards point their calendar cards at those entities. A kiosk itself needs no
 token: it shows what HA shows it. The `kiosk-1` and `kiosk-2` tokens are for a kiosk app
@@ -158,6 +200,9 @@ token: it shows what HA shows it. The `kiosk-1` and `kiosk-2` tokens are for a k
 
 ## What goes wrong
 
+- **Changes still take 15 minutes in HA:** HA answers 200 even for a webhook id it doesn't know,
+  so the gateway can't tell. Check the id matches, the automation is on, and its *Traces* show a
+  run. `local_only` also refuses calls that reach HA through a public address.
 - **401 at once:** the password must be a gateway token (`alg_…`, or the admin token), not
   a Vikunja password. With no `GATEWAY_TOKEN` set, only scoped tokens work here.
 - **A calendar is missing:** the token is not on its read list (`calendars.mjs list`).

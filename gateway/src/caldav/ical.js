@@ -294,3 +294,53 @@ export function propsMatch(info, filters, anyOf = false) {
   };
   return anyOf ? filters.some(one) : filters.every(one);
 }
+
+/* ---------------------------------------------------------------- to-dos in plain terms */
+
+const escapeText = (s) => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n|\r/g, '\\n');
+const nowStamp = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+/** { title, done, due_date?, notes? } of an object's to-do. */
+export function plainTodo(text) {
+  const t = components(text).find((c) => c.type === 'VTODO');
+  if (!t) return { title: '', done: false };
+  const due = /^(\d{4})(\d{2})(\d{2})/.exec(prop(t, 'DUE')?.value ?? '');
+  const notes = unescapeText(prop(t, 'DESCRIPTION')?.value ?? '');
+  return {
+    title: unescapeText(prop(t, 'SUMMARY')?.value ?? ''),
+    done: (prop(t, 'STATUS')?.value ?? '').trim().toUpperCase() === 'COMPLETED',
+    ...(due ? { due_date: `${due[1]}-${due[2]}-${due[3]}` } : {}),
+    ...(notes ? { notes } : {}),
+  };
+}
+
+/** The object with its to-do's title, done, due_date (null clears) or notes changed; the rest stays as it was. */
+export function patchTodo(text, { title, done, due_date, notes } = {}) {
+  const set = {}; // property -> new line, or null to drop it
+  if (title !== undefined) set.SUMMARY = `SUMMARY:${escapeText(title)}`;
+  if (notes !== undefined) set.DESCRIPTION = notes ? `DESCRIPTION:${escapeText(notes)}` : null;
+  if (due_date !== undefined) set.DUE = due_date ? `DUE;VALUE=DATE:${due_date.replace(/-/g, '')}` : null;
+  if (due_date) set.DURATION = null; // a to-do has a due date or a length, never both
+  if (done !== undefined) {
+    set.STATUS = `STATUS:${done ? 'COMPLETED' : 'NEEDS-ACTION'}`;
+    set.COMPLETED = done ? `COMPLETED:${nowStamp()}` : null;
+    set['PERCENT-COMPLETE'] = done ? 'PERCENT-COMPLETE:100' : null;
+  }
+  set['LAST-MODIFIED'] = `LAST-MODIFIED:${nowStamp()}`;
+  const out = []; const stack = []; let finished = false;
+  for (const raw of unfold(text)) {
+    const { name, value } = parseLine(raw);
+    const inTodo = !finished && stack.at(-1) === 'VTODO';
+    if (inTodo && name === 'END') { out.push(...Object.values(set).filter(Boolean)); finished = true; }
+    if (name === 'BEGIN') stack.push(value.toUpperCase());
+    if (name === 'END') stack.pop();
+    if (inTodo && name in set) continue;
+    out.push(raw);
+  }
+  return out.join('\r\n') + '\r\n';
+}
+
+export function newTodo({ uid, title, due_date, notes }) {
+  const bare = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ALLGlance//lists//EN', 'BEGIN:VTODO', `UID:${uid}`, `DTSTAMP:${nowStamp()}`, 'END:VTODO', 'END:VCALENDAR', ''].join('\r\n');
+  return patchTodo(bare, { title, done: false, ...(due_date ? { due_date } : {}), ...(notes ? { notes } : {}) });
+}
