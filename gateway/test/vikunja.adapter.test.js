@@ -47,6 +47,7 @@ test('readTasks skips Vikunja views with negative ids (My Open Tasks would list 
   }, calls);
   const { tasks } = await adapter().readTasks();
   assert.deepEqual(tasks.map((t) => [t.title, t.project_id]), [['ring call', 4]]);
+  assert.equal(tasks[0].extra.project_title, 'Family', 'the list name rides along for readers that pick a list by name');
   assert.ok(!calls.some((c) => c.includes('/projects/-2/')), 'the view is not read');
 });
 
