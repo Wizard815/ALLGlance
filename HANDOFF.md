@@ -10,7 +10,7 @@ ALLGlance is the house's centre for calendars, to-dos, groceries and chores.
 
 ## Where things stand
 - PR 6 is merged and live: it tells Home Assistant at once when something changes.
-- PR 7: one to-do on several lists, chores that can be ticked and edited. Part of the rewards work; the merged copy is branch `rewards`, which stays out of main.
+- PR 7: one to-do on several lists, chores that can be ticked and edited. Part of the rewards work; the merged copy is branch `moneyandpoints` (2026-12-25: `rewards` plus the newest `main`), which stays out of main.
 
 ## Next steps
 - Nothing is waiting on `main`. PR 7 waits for the rewards go-live.
