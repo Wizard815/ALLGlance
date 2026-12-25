@@ -10,10 +10,10 @@ ALLGlance is the house's centre for calendars, to-dos, groceries and chores.
 
 ## Where things stand
 - PR 6 is merged and live: it tells Home Assistant at once when something changes.
-- PR 7: one to-do on several lists, chores that can be ticked and edited. Part of the rewards work; the merged copy is branch `rewards`, which stays out of main.
+- One to-do on several lists, and chores that can be ticked and edited (PR 7), are in `main` since 2026-12-25. Not installed yet. FAITH's side is on F.A.I.T.H branch `moneyandpoints`.
 
 ## Next steps
-- Nothing is waiting on `main`. PR 7 waits for the rewards go-live.
+- Install from `main` when Wizard asks. FAITH's token then needs write on both groups' lists.
 
 ## Build and check
 - `npm ci && npm test` in the part you change (see its `package.json`).
