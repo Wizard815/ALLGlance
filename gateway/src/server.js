@@ -72,6 +72,7 @@ function buildServer({ settingsFile = process.env.ALLGLANCE_ADMIN_CONFIG || '/da
     }));
     console.log(`[gateway] CalDAV events served at /caldav (calendars in ${config.events.dir}; sign in with a gateway token as the password)`);
   }
+  if (caldav) gateway.lists = caldav.lists;
   app.use(express.json({ limit: '5mb' }));
 
   // Wire dayGLANCE's transport onto its adapter.

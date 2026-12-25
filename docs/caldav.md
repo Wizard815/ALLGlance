@@ -85,6 +85,25 @@ docker exec allglance node scripts/calendars.mjs list
 A list's kind is fixed once it holds items. Changes apply at once. `allow <id> read|write <term>` and `deny <id> <term>` change one
 entry. `remove <id>` takes the calendar away and moves its events aside (never deletes).
 
+### One to-do on two lists
+
+A to-do can be on several lists at once, such as Family tasks and Household tasks. It is one
+item: tick it off, rename it or change its date on either list and the other follows at once.
+Ask FAITH, or any MCP client: "put Shovel the drive on Family and Household", "also show the
+gift wrapping on Household", "take it off Household again".
+
+- **Only that item is shared.** The Family screen sees it on its own list. It is not told
+  there is a Household copy, and sees nothing else from that list.
+- The title, date and **notes** show on every list the item is on. Keep private notes off it.
+- Sharing needs **write** on both lists. After that, anyone who may change one list changes
+  the item on both.
+- Deleting it on one list only takes it off that list. The other copy stays and stops
+  following, also if you undo the delete. Share it again if you want it back.
+- The MCP tools are `allglance_list_items`, `allglance_add_item` and `allglance_update_item`
+  (`also_on` names the other lists). A guest token has no tools.
+- The ties are in `links.json` in `ALLGLANCE_CALDAV_DIR`. An older gateway ignores the file:
+  the copies stay, but no longer follow each other.
+
 ### Approvals, the change log and undo
 
 Give a token `propose` instead of `write` and its changes wait for a Yes:

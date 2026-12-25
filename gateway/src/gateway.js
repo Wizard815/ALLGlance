@@ -39,6 +39,8 @@ class GatewayError extends Error {
 
 export class Gateway {
   #adapters = new Map();
+  /** scope -> the to-do lists (caldav/lists.js); set by server.js when CalDAV events are on. */
+  lists = null;
   roster;
 
   constructor() {
@@ -146,6 +148,14 @@ export class Gateway {
     return this.#visible((await adapter.readChores(owner)).chores ?? [], 'lastglance', scope);
   }
 
+  /** Tick, untick, edit or look at one lastGLANCE chore: `method` is an adapter method. */
+  async changeChore(method, which, patch, scope = ADMIN) {
+    if (scope.kind === 'guest') throw new GatewayError('A calendars-only (guest) token cannot change chores. Nothing was changed.', 403);
+    const adapter = this.#adapters.get('lastglance');
+    if (!adapter) throw new GatewayError('lastGLANCE is not connected. Nothing was changed.', 503);
+    return adapter[method](which, patch);
+  }
+
   /**
    * Create a task through the first writable source. Returns { source, task }.
    * @param {object} data
@@ -190,7 +200,7 @@ export class Gateway {
   }
 
   /** Update a task in its own source: vikunja (REST) or dayGLANCE (its MCP).
-   *  lastGLANCE and lifeGLANCE data is owned by those apps and is read-only here.
+   *  lastGLANCE chores change through changeChore; lifeGLANCE is read-only here.
    *  A scoped caller may not change a private task that is not theirs. */
   async updateTask(source, id, patch, scope = ADMIN) {
     if (scope.kind === 'guest') throw new GatewayError('A calendars-only (guest) token cannot change tasks. Nothing was changed.', 403);
@@ -252,12 +262,16 @@ export class Gateway {
     return {
       scope: s,
       roster: this.roster,
+      lists: s.kind === 'guest' ? null : this.lists?.(s) ?? null,
       has: (name) => this.has(name),
       refreshRoster: () => this.refreshRoster(),
       readTasks: (owner) => this.readTasks(owner, s),
       readBlocks: (date, owner) => this.readBlocks(date, owner, s),
       readRange: (from, to) => this.readRange(from, to, s),
       readChores: (owner) => this.readChores(owner, s),
+      tickChore: (which, patch) => this.changeChore('tickChore', which, { ...patch, callerIds: s.ids ?? [] }, s),
+      editChore: (which, patch) => this.changeChore('editChore', which, patch, s),
+      previewChore: (which, patch) => this.changeChore('previewChore', which, patch, s),
       readMilestones: (owner) => this.readMilestones(owner, s),
       listTasks: (args) => this.listTasks(args, s),
       getDay: (date, owner) => this.getDay(date, owner, s),
